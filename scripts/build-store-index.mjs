@@ -5,10 +5,10 @@
 //   node scripts/build-store-index.mjs --check  fail when it is out of date
 //                                               or an item is not valid
 import fs from 'fs';
-import { encodeCatalog, decodeCatalog, hasPlainLinks } from '../backend/src/lib/catalogLinks.js';
+import { encodeCatalog, decodeCatalog, hasPlainLinks } from './lib/catalogLinks.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { validateStoreItem, indexEntry } from '../backend/src/lib/storeItem.js';
+import { validateStoreItem, indexEntry } from './lib/storeItem.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const store = path.join(root, 'store');

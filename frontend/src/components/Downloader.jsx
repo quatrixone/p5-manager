@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import PathField from './UI/PathField';
 import { api, apiSafe } from '../lib/api.js';
 
@@ -9,6 +9,8 @@ import { api, apiSafe } from '../lib/api.js';
 export default function Downloader({ profiles = [], onNotification, onOpenQueue }) {
   const [url, setUrl] = useState('');
   const [filename, setFilename] = useState('');
+  const [torrentFile, setTorrentFile] = useState(null);
+  const torrentInput = useRef(null);
   const [destKind, setDestKind] = useState('local');
   // Default to the canonical /data/downloads folder. We fetch the
   // authoritative path from /api/convert/paths once on mount so the
@@ -16,13 +18,14 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
   const [destPath, setDestPath] = useState('/data/downloads');
   const [smbSourceId, setSmbSourceId] = useState('');
   const [smbSubdir, setSmbSubdir] = useState('');
-  // PS5 destination: the console downloads the URL itself through zftpd's
-  // web API, so nothing passes through the manager.
+  // The manager fetches torrent contents before writing to any destination.
   const [ps5Ip, setPs5Ip] = useState('');
   const [ps5Path, setPs5Path] = useState('/data/homebrew');
   const [overwrite, setOverwrite] = useState(false);
   const [smbSources, setSmbSources] = useState([]);
   const [submitting, setSubmitting] = useState(false);
+  const directPs5Torrent = destKind === 'ps5'
+    && (!!torrentFile || /^magnet:\?/i.test(url.trim()) || /\.torrent(?:\?|$)/i.test(url.trim()));
 
   const refreshSources = useCallback(async () => {
     const d = await apiSafe.get('/downloader/sources');
@@ -48,31 +51,51 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
 
   const start = async () => {
     const trimmed = url.trim();
-    if (!trimmed) return onNotification?.('URL required', 'error');
-    if (!/^https?:\/\//i.test(trimmed) && !/^magnet:\?/i.test(trimmed)) {
+    const uploadingTorrent = !!torrentFile;
+    if (!uploadingTorrent && !trimmed) return onNotification?.('URL or torrent file required', 'error');
+    if (!uploadingTorrent && !/^https?:\/\//i.test(trimmed) && !/^magnet:\?/i.test(trimmed)) {
       return onNotification?.('URL must be http(s) or magnet:?', 'error');
     }
     if (destKind === 'local' && !destPath.trim()) return onNotification?.('Destination directory required', 'error');
     if (destKind === 'smb' && !smbSourceId) return onNotification?.('SMB source required', 'error');
     if (destKind === 'ps5' && !ps5Ip) return onNotification?.('Select a console first.', 'error');
-    if (destKind === 'ps5' && !ps5Path.trim().startsWith('/')) return onNotification?.('Console folder must be an absolute path', 'error');
+    if (destKind === 'ps5' && !directPs5Torrent && !ps5Path.trim().startsWith('/')) return onNotification?.('Console folder must be an absolute path', 'error');
 
     setSubmitting(true);
     try {
-      const body = {
-        url: trimmed,
-        filename: filename.trim() || undefined,
-        dest_kind: destKind,
-        overwrite,
-      };
-      if (destKind === 'local') body.dest_path = destPath.trim();
-      else if (destKind === 'ps5') { body.ps5_ip = ps5Ip; body.dest_path = ps5Path.trim(); body.filename = undefined; }
-      else { body.smb_source_id = smbSourceId; body.smb_subdir = smbSubdir.trim() || undefined; }
+      if (uploadingTorrent) {
+        const form = new FormData();
+        form.append('file', torrentFile);
+        form.append('dest_kind', destKind);
+        if (destKind === 'local') form.append('dest_path', destPath.trim());
+        else if (destKind === 'smb') {
+          form.append('smb_source_id', smbSourceId);
+          form.append('smb_subdir', smbSubdir.trim());
+        } else {
+          form.append('ps5_ip', ps5Ip);
+          form.append('dest_path', ps5Path.trim());
+        }
+        const res = await api.raw('/downloader/torrent', { method: 'POST', body: form });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      } else {
+        const body = {
+          url: trimmed,
+          filename: filename.trim() || undefined,
+          dest_kind: destKind,
+          overwrite,
+        };
+        if (destKind === 'local') body.dest_path = destPath.trim();
+        else if (destKind === 'ps5') { body.ps5_ip = ps5Ip; body.dest_path = ps5Path.trim(); body.filename = undefined; }
+        else { body.smb_source_id = smbSourceId; body.smb_subdir = smbSubdir.trim() || undefined; }
 
-      await api.post('/downloader/start', body);
-      onNotification?.('Download added to queue', 'success');
+        await api.post('/downloader/start', body);
+      }
+      onNotification?.(directPs5Torrent ? 'Torrent sent to PS5; download started' : 'Download added to queue', 'success');
       setUrl('');
       setFilename('');
+      setTorrentFile(null);
+      if (torrentInput.current) torrentInput.current.value = '';
       onOpenQueue?.();
     } catch (e) { onNotification?.(e.message, 'error'); }
     setSubmitting(false);
@@ -82,9 +105,9 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
     <div className="comp-card">
       <div className="comp-card-header">
         <div>
-          <span className="comp-card-title">⬇️ Download from URL</span>
+          <span className="comp-card-title">⬇️ Downloads</span>
           <div className="text-xs text-muted mt-xs">
-            Adds an HTTP(S) or magnet URL to the download queue. Press ▶ in the Tasks tab to start.
+            Add a URL or upload a torrent for any destination. PS5 torrents start automatically and show progress in Tasks.
           </div>
         </div>
       </div>
@@ -98,6 +121,11 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
               value={url} onChange={e => setUrl(e.target.value)}
               placeholder="https://example.com/file.iso  ·  magnet:?xt=urn:btih:…"
             />
+          </div>
+
+          <div>
+            <label className="text-sm text-muted mb-sm" style={{ display: 'block' }}>Torrent file <span className="text-muted">(optional)</span></label>
+            <input ref={torrentInput} className="input" type="file" accept=".torrent,application/x-bittorrent" onChange={e => setTorrentFile(e.target.files?.[0] || null)} />
           </div>
 
           {destKind !== 'ps5' && (
@@ -137,7 +165,7 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
 
             {destKind === 'ps5' ? (
               <div>
-                <div className="grid-2">
+                <div className={directPs5Torrent ? '' : 'grid-2'}>
                   <div>
                     <label className="text-xs text-muted mb-sm" style={{ display: 'block' }}>Console</label>
                     <select className="select" value={ps5Ip} onChange={e => setPs5Ip(e.target.value)}>
@@ -147,15 +175,21 @@ export default function Downloader({ profiles = [], onNotification, onOpenQueue 
                       ))}
                     </select>
                   </div>
-                  <div>
+                  {!directPs5Torrent && <div>
                     <label className="text-xs text-muted mb-sm" style={{ display: 'block' }}>Folder on the console</label>
                     <input className="input" value={ps5Path} onChange={e => setPs5Path(e.target.value)} placeholder="/data/homebrew" />
-                  </div>
+                  </div>}
                 </div>
                 <div className="text-xs text-muted mt-sm">
-                  The console downloads the URL itself, so nothing passes through the manager. Needs the
-                  zftpd 1.6.0+ <code>zhttp</code> build running on the console; it also picks the file name.
+                  {directPs5Torrent ? (
+                    <>The app sends the Transmission payload, adds this torrent and tracks its progress here. Choose a download folder once in Transmission settings first; torrents go straight to the PS5.</>
+                  ) : (
+                    <>For a direct HTTP URL, the console fetches it itself and needs zftpd 1.6.0+ <code>zhttp</code>.</>
+                  )}
                 </div>
+                {directPs5Torrent && ps5Ip && (
+                  <a className="btn btn-secondary btn-sm mt-sm" href={`http://${ps5Ip}:9092/`} target="_blank" rel="noreferrer">Open PS5 Transmission settings</a>
+                )}
               </div>
             ) : destKind === 'local' ? (
               <div>

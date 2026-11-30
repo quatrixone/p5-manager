@@ -201,7 +201,7 @@ function QueueItem({ item, queuePaused, onRemove, onRetry, onMove, onStart, onPa
   //   - Stop: cancel-and-remove this item.
   const showStart = isQueued && queuePaused && !isConsole;
   const showResume = queuePaused && (isActive || isQueued) && !isConsole;
-  const showPause = !queuePaused && (isActive || isQueued) && !isConsole;
+  const showPause = !queuePaused && !item.auto_start && (isActive || isQueued) && !isConsole;
 
   // Effective per-task label: a queued item under a paused queue is also "paused".
   const effectiveLabel = (isQueued || isActive) && queuePaused ? 'Paused' : statusMeta.label;
@@ -526,7 +526,9 @@ export default function Queue() {
   };
 
   const handleRetry = async (type, id) => {
-    if (type !== 'download') {
+    if (type === 'download') {
+      await apiSafe.post(`/downloader/${id}/retry`);
+    } else {
       await apiSafe.post(`/convert/${apiPathForType(type)}/queue/${id}/retry`);
     }
     fetchQueue();
@@ -673,7 +675,7 @@ export default function Queue() {
             <QueueItem
               key={`${item.type}-${item.id}`}
               item={item}
-              queuePaused={pausedByType[item.type]}
+              queuePaused={pausedByType[item.type] && !item.auto_start}
               onRemove={handleRemove}
               onRetry={handleRetry}
               onMove={handleMove}

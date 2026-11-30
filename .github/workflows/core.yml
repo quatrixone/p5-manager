@@ -1,0 +1,78 @@
+# The Rust core: the same crates that become the server, the desktop engine and
+# the phone's library. Every push builds and tests them, and cross-compiles the
+# phone's library, so a change that only breaks Android is caught here.
+name: Core (Rust)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/**'
+      - '.github/workflows/core.yml'
+  pull_request:
+    paths:
+      - 'core/**'
+      - '.github/workflows/core.yml'
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: core
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: android
+      - name: Build the phone's library
+        run: |
+          NDK="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64"
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$NDK/bin/aarch64-linux-android26-clang" \
+          CC_aarch64_linux_android="$NDK/bin/aarch64-linux-android26-clang" \
+          AR_aarch64_linux_android="$NDK/bin/llvm-ar" \
+            cargo build --release -p p5-mobile --target aarch64-linux-android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: p5-mobile-arm64
+          path: core/target/aarch64-linux-android/release/libp5_mobile.so
+          if-no-files-found: error
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: ${{ matrix.os }}
+      - run: cargo build --release -p p5-server
+      - run: cargo test --workspace

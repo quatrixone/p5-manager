@@ -49,11 +49,17 @@ cd p5-manager
 docker compose up -d
 ```
 
-Open `http://<server-address>:3001`. Docker Compose starts the app and its Remote Play service. To update, run `git pull && docker compose pull && docker compose up -d --remove-orphans`.
+Open `http://<server-address>:3001`. One container runs the whole app: the core, the interface and the Remote Play helper. To update, run `git pull && docker compose pull && docker compose up -d --remove-orphans`.
 
 ### Windows
 
-Download **P5Manager-windows-x64.zip** from the [latest release](https://github.com/quatrixone/p5-manager/releases/latest), extract it, and start `P5Manager.exe`. The package includes its required runtimes and tools. Allow network access through Windows Firewall when prompted.
+The app is now one Rust binary, and the packaged Windows zip is being rebuilt
+around it - until it is published again, build it from a checkout: install
+[Rust](https://rustup.rs) and Node, run `npm ci && npm run build` in
+`frontend/`, then `cargo build --release -p p5-server` in `core/`, and start
+`core/target/release/p5manager.exe --web ../../frontend/dist`. Remote Play also
+needs `p5rp.exe` beside it (see [`rpnative/README.md`](rpnative/README.md)).
+Allow network access through Windows Firewall when prompted.
 
 ## First steps
 
@@ -61,7 +67,7 @@ Download **P5Manager-windows-x64.zip** from the [latest release](https://github.
 2. Pair Remote Play once under **Console → PS Remote Play Settings**.
 3. Choose the console profile, then send a payload or browse files.
 
-The app can update its own code when the release is compatible with the installed image. If it asks for a newer Docker image, run `docker compose pull && docker compose up -d` from the project directory.
+The app can update itself from a release: it fetches the new binary, checks it against the checksum published beside it and restarts. If a release needs a newer image, run `docker compose pull && docker compose up -d` from the project directory.
 
 ## PS5 Autoload: User's Guide DNS
 
@@ -76,7 +82,9 @@ The DNS provider handles the console's DNS requests and may block PlayStation Ne
 
 ## Development
 
-The app has three services: the Node API, the Vite frontend, and the Python Remote Play sidecar. The sidecar needs the `p5rp` helper; build it once from the repository root. On Debian or Ubuntu, install its build dependencies first:
+The app is the Rust core in `core/` and the React interface in `frontend/`.
+Remote Play needs the `p5rp` helper; build it once from the repository root.
+On Debian or Ubuntu, install its build dependencies first:
 
 ```bash
 sudo apt-get update
@@ -85,28 +93,37 @@ sudo apt-get install -y build-essential cmake ninja-build pkg-config \
   python3-protobuf protobuf-compiler
 cmake -S rpnative -B build-rp -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build-rp --target p5rp
-python3 -m venv remoteplay/.venv
-remoteplay/.venv/bin/pip install -r remoteplay/requirements.txt
 ```
 
-Start each service in its own terminal from the repository root:
-
-```bash
-cd backend && npm ci && npm run dev
-```
+Then the interface, and the core serving the API:
 
 ```bash
 cd frontend && npm ci && npm run dev
 ```
 
 ```bash
-P5RP_BIN="$PWD/build-rp/p5rp" \
-REMOTEPLAY_SIDECAR_HOST=127.0.0.1 \
-REMOTEPLAY_SIDECAR_PORT=9555 \
-remoteplay/.venv/bin/python remoteplay/server.py
+cd core
+P5RP_BIN="$PWD/../build-rp/p5rp" \
+  cargo run -p p5-server -- --port 3001 --payloads /data/payloads
 ```
 
-Open the frontend at `http://localhost:3000`. Vite forwards API requests to the backend on port `3001`; the sidecar listens on `127.0.0.1:9555`. The sidecar is needed for Remote Play; the API and frontend can be developed without it. Run tests with `npm test` in both `backend/` and `frontend/`. For Windows helper builds and contribution guidance, see [`rpnative/README.md`](rpnative/README.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
+Open the interface at `http://localhost:3000`; vite forwards the API to the
+core on port `3001`. For one process that serves both, build the interface
+(`cd frontend && npm run build`) and point the core at it with
+`--web ../frontend/dist`.
+
+Before a pull request, run the core's own checks - the same three CI runs:
+
+```bash
+cd core
+cargo fmt --all
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+and the interface's tests with `npm test` in `frontend/`. For Windows helper
+builds and contribution guidance, see [`rpnative/README.md`](rpnative/README.md)
+and [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits and licences
 

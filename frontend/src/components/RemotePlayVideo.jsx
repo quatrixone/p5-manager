@@ -55,7 +55,6 @@ export default function RemotePlayVideo({
     let closed = false;
     let pc = null;
     let viewerId = null;
-    let ctl = null;
     const timers = [];
 
     const fallBack = (why) => {
@@ -68,7 +67,9 @@ export default function RemotePlayVideo({
     (async () => {
       let offer;
       try {
-        offer = await api.post(`${API}/sessions/${encodeURIComponent(sessionId)}/webrtc`, {});
+        const host = window.location.hostname;
+        const lanOnly = /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/.test(host) || host.endsWith('.local');
+        offer = await api.post(`${API}/sessions/${encodeURIComponent(sessionId)}/webrtc${lanOnly ? '?lan_only=1' : ''}`, {});
       } catch (e) {
         // 501: the Remote Play service has no encoded stream (another
         // engine) - not worth a message.
@@ -87,7 +88,6 @@ export default function RemotePlayVideo({
         const v = videoRef.current;
         if (v && v.srcObject !== stream) v.srcObject = stream;
       };
-      pc.ondatachannel = (e) => { ctl = e.channel; };
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed') fallBack('the connection to the backend failed');
       };
@@ -125,9 +125,9 @@ export default function RemotePlayVideo({
         const now = Date.now();
         if (frames !== lastFrames) { lastFrames = frames; lastChange = now; return; }
         if (frames === 0 && now - started > FIRST_FRAME_MS) { fallBack('no picture arrived'); return; }
-        if (frames > 0 && now - lastChange > STALL_MS && now - lastAsk > STALL_MS && ctl?.readyState === 'open') {
+        if (frames > 0 && now - lastChange > STALL_MS && now - lastAsk > STALL_MS) {
           lastAsk = now;
-          ctl.send('idr');
+          api.post(`${API}/sessions/${encodeURIComponent(sessionId)}/idr`, {}).catch(() => {});
         }
       }, 1000));
     })();

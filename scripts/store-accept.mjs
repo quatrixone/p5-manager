@@ -6,13 +6,13 @@
 //   node scripts/store-accept.mjs <file with the issue body>
 // Prints the path it wrote.
 import crypto from 'crypto';
-import { encodeCatalog, decodeCatalog } from '../backend/src/lib/catalogLinks.js';
+import { encodeCatalog, decodeCatalog } from './lib/catalogLinks.js';
 import fs from 'fs';
 import path from 'path';
 import { execFileSync } from 'child_process';
 import { fileURLToPath } from 'url';
-import { prepareStoreSubmission } from '../backend/src/lib/storeOwnership.js';
-import { validateStoreItem, storeDir } from '../backend/src/lib/storeItem.js';
+import { prepareStoreSubmission } from './lib/storeOwnership.js';
+import { validateStoreItem, storeDir } from './lib/storeItem.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const body = fs.readFileSync(process.argv[2], 'utf8');

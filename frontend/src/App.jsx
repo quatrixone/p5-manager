@@ -7,6 +7,7 @@ import AutoloadBuilder from './components/AutoloadBuilder';
 import PS5Control from './components/PS5Control';
 import Settings from './components/Settings';
 import FileOps from './components/FileOps';
+import Queue from './components/Queue';
 import Library from './components/Library';
 import BuiltinEditor from './components/BuiltinEditor';
 import UpdateBanner from './components/UpdateBanner';
@@ -22,6 +23,7 @@ const tabs = [
   { id: 'library', label: 'Library', icon: '🕹️' },
   { id: 'remote', label: 'P5 Control', icon: '🎮' },
   { id: 'payloads', label: 'Payloads', icon: '📦' },
+  { id: 'tasks', label: 'Tasks', icon: '📋' },
   { id: 'store', label: 'Marketplace', icon: '🛒' },
   { id: 'autoload', label: 'Autoload', icon: '⚡' },
   { id: 'logs', label: 'Logs', icon: '📋' },
@@ -33,6 +35,13 @@ const tabs = [
 // Marketplace entry, so the user hears about a new version without
 // opening the tab.
 const MarketplaceUpdatesContext = createContext({ total: 0, refresh: () => {} });
+
+// What the thing serving this page can do. The server answers nothing here,
+// so the browser keeps every section; the phone app answers with the sections
+// it can serve on its own (it talks to the console directly) and the rest
+// stays out of the way instead of failing when it is opened.
+const CapabilitiesContext = createContext({ standalone: false, tabs: null, features: {} });
+export const useCapabilities = () => useContext(CapabilitiesContext);
 export const useMarketplaceUpdates = () => useContext(MarketplaceUpdatesContext);
 
 // Hidden route: the built-in editor lives at #builtin. It is intentionally
@@ -53,6 +62,7 @@ function App() {
     return saved;
   });
   const previousTab = useRef(activeTab);
+  const [capabilities, setCapabilities] = useState({ standalone: false, tabs: null, features: {} });
   const [showBuiltinEditor, setShowBuiltinEditor] = useState(readHashRoute);
 
   // Sync state with hash changes (browser back/forward, manual edits).
@@ -141,21 +151,6 @@ function App() {
     }, 0);
     return () => clearTimeout(timer);
   }, [activeTab]);
-
-  const fetchFromGitHub = async (repo, filePath) => {
-    try {
-      const data = await api.post('/payloads/fetch', { repo, path: filePath });
-      if (data.success) {
-        showNotification(`Downloaded ${data.downloaded.length} payload(s)`, 'success');
-        fetchPayloads();
-        fetchLogs();
-      } else {
-        showNotification(data.error, 'error');
-      }
-    } catch (err) {
-      showNotification(err.message, 'error');
-    }
-  };
 
   const activeConsoleType = () => {
     const profile = profiles.find(p => p.is_default) || profiles[0];
@@ -440,6 +435,24 @@ function App() {
   }, []);
   useVisiblePolling(refreshStoreUpdates, 15 * 60 * 1000);
 
+  const openTasks = useCallback(() => setActiveTab('tasks'), []);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const caps = await apiSafe.get('/capabilities');
+      if (alive && caps && typeof caps === 'object' && caps.standalone) setCapabilities(caps);
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // A section the phone app cannot serve must not stay selected from an
+  // earlier run on a server.
+  const allowedTabs = capabilities.tabs;
+  useEffect(() => {
+    if (allowedTabs && !allowedTabs.includes(activeTab)) setActiveTab(allowedTabs[0] || 'settings');
+  }, [allowedTabs, activeTab]);
+
   const sidebar = (
     <Sidebar activeTab={activeTab} setActiveTab={setActiveTab} />
   );
@@ -451,6 +464,7 @@ function App() {
   return (
     <PlatformProvider activeProfile={defaultProfile}>
     <Ps5StatusProvider key={defaultProfile?.id || 'none'} profile={defaultProfile}>
+    <CapabilitiesContext.Provider value={capabilities}>
     <MarketplaceUpdatesContext.Provider value={{ ...storeUpdates, refresh: refreshStoreUpdates }}>
     <>
       <header className="app-topbar">
@@ -516,7 +530,10 @@ function App() {
             <PS5Control profiles={profiles} onNotification={showNotification} onProfilesChanged={fetchProfiles} />
           )}
           {!showBuiltinEditor && activeTab === 'files' && (
-            <FileOps profiles={profiles} onNotification={showNotification} />
+            <FileOps profiles={profiles} onNotification={showNotification} onOpenTasks={openTasks} />
+          )}
+          {!showBuiltinEditor && activeTab === 'tasks' && (
+            <Queue />
           )}
           {!showBuiltinEditor && activeTab === 'library' && (
             <Library profiles={profiles} onNotification={showNotification} />
@@ -542,6 +559,7 @@ function App() {
       {mobileNav}
     </>
     </MarketplaceUpdatesContext.Provider>
+    </CapabilitiesContext.Provider>
     </Ps5StatusProvider>
     </PlatformProvider>
   );
@@ -637,6 +655,12 @@ function PlatformAwareBrand() {
 // Tab label resolver — the "Console / PS5 Control / PS4 Control" label
 // is the only tab that needs to flex with the platform mode. Everything
 // else keeps its static label.
+// The sections this build serves, in `tabs` order.
+function useVisibleTabs() {
+  const { tabs: allowed } = useCapabilities();
+  return allowed ? tabs.filter(tab => allowed.includes(tab.id)) : tabs;
+}
+
 function effectiveTabLabel(tabId, mode) {
   if (tabId !== 'remote') return null;
   if (mode === 'ps4') return 'PS4 Control';
@@ -647,10 +671,11 @@ function effectiveTabLabel(tabId, mode) {
 function Sidebar({ activeTab, setActiveTab }) {
   const { mode } = usePlatform();
   const { total } = useMarketplaceUpdates();
+  const visibleTabs = useVisibleTabs();
   return (
     <aside className="app-sidebar">
       <h6>Workspace</h6>
-      {tabs.map(tab => (
+      {visibleTabs.map(tab => (
         <button
           key={tab.id}
           className={`nav-item ${activeTab === tab.id ? 'active' : ''}`}
@@ -682,9 +707,10 @@ function MobileNav({ activeTab, setActiveTab }) {
   // The bar holds the daily sections and the Marketplace, in `tabs`
   // order, so Marketplace is the last button before More; the logs and
   // the settings are one tap further, inside the More sheet.
-  const primaryIds = ['files', 'library', 'remote', 'payloads', 'store'];
-  const primaryTabs = tabs.filter(tab => primaryIds.includes(tab.id));
-  const moreTabs = tabs.filter(tab => !primaryIds.includes(tab.id));
+  const visibleTabs = useVisibleTabs();
+  const primaryIds = ['files', 'library', 'remote', 'payloads', 'tasks'];
+  const primaryTabs = visibleTabs.filter(tab => primaryIds.includes(tab.id));
+  const moreTabs = visibleTabs.filter(tab => !primaryIds.includes(tab.id));
   const selectTab = (id) => {
     restoreFocus.current = false;
     setActiveTab(id);

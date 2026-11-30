@@ -3,7 +3,7 @@
 Mounts one PS4 save **decrypted**, so P5 Manager can copy it off over FTP -
 what Apollo Save Tool's "export decrypted save files" does, without anyone
 touching the console. Driven from **File Ops → Saves**
-(`backend/src/lib/ps4SaveExport.js`).
+(`core/crates/p5-domain/src/ps4_save.rs`).
 
 A PS4 save is two files in `/user/home/<user>/savedata/<title>/`:
 

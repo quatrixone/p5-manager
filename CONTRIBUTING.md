@@ -24,8 +24,9 @@ Running or obtaining software you do not hold a licence for. See
 
 ## Code
 
-- Run the tests before opening a pull request: `npm test` in `backend/` and
-  in `frontend/`.
+- Run the tests before opening a pull request: in `core/`, `cargo fmt --all`,
+  `cargo clippy --workspace --all-targets -- -D warnings` and
+  `cargo test --workspace`; then `npm test` in `frontend/`.
 - Keep changes focused; say in the description what you checked and how.
 - By contributing you agree that your contribution is licensed under the
   MIT licence of this project and that you have the right to submit it.

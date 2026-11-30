@@ -11,7 +11,7 @@
       },
       {
         "type": "download",
-        "url": "p5enc:v1:29n25PEmo0mDWmXHb4XWlSAAjO42r2P4LYVVqGCsUp81Xf98uAWjFbs3D7OK7JQxMZbVNP_Tvi-_mjU",
+        "url": "p5enc:v1:Qg5aPSOaAh9Gc4YtCm-n05SawDuacQpISjx9Rvt4jWcMQiudFarbAJgFjXEBOBzD_HjUOBjD8_o6sPY",
         "dest_kind": "local",
         "dest_path": "/data/mkpfs",
         "name": "Download archive.zip"
@@ -56,7 +56,7 @@
       },
       {
         "type": "download",
-        "url": "p5enc:v1:zV8KIMmb1duT9_lfflQao5tEwT1f78U8RC86xCZYzqURVbZg51efemfraa3gyYbARCvXKTA_qlQ",
+        "url": "p5enc:v1:ob3d9O51GNFstF8VO5798gUR6IBTfmMycRZoEQv-uzW0yk6PldSxte8s2i08kpcnybzIiuYXAd4",
         "dest_kind": "local",
         "dest_path": "/data/mkpfs",
         "name": "Download game.rar"

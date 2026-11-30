@@ -1134,9 +1134,9 @@ export default function FileBrowser({
   };
 
   // Perform the paste against whichever backend matches the clipboard's
-  // (kind, source) tuple. Move = rename in-place; Copy is only
-  // implemented for local. FTP/SMB copy throws a clear notification so
-  // the user knows to use the upload/import queue instead.
+  // (kind, source) tuple. Move = rename in-place; Copy duplicates (on FTP
+  // via a server-side download+upload roundtrip). SMB copy throws a clear
+  // notification so the user knows to use the upload/import queue instead.
   const pasteHere = async () => {
     if (!clipboard) return;
     if (!clipboardMatchesCurrent()) {
@@ -1152,11 +1152,8 @@ export default function FileBrowser({
       onNotification?.('Items are already in this folder', 'info');
       return;
     }
-    if (clipboard.operation === 'copy' && kind !== 'local') {
-      onNotification?.(
-        `Copy on ${kind === 'ftp' ? `${ftpPlatform} FTP` : 'SMB'} is not supported. Use the upload / import queue instead.`,
-        'error',
-      );
+    if (clipboard.operation === 'copy' && kind === 'smb') {
+      onNotification?.('Copy on SMB is not supported. Use the upload / import queue instead.', 'error');
       return;
     }
     setPasteBusy(true);
@@ -1172,7 +1169,8 @@ export default function FileBrowser({
           const endpoint = clipboard.operation === 'cut' ? 'move' : 'copy';
           await api.post(`/convert/local/${endpoint}`, { src: srcFull, dst: dstFull, isDir: item.isDir });
         } else if (kind === 'ftp') {
-          await api.post('/convert/ftp/move', { ip: ftpIp, src: srcFull, dst: dstFull });
+          const endpoint = clipboard.operation === 'cut' ? 'move' : 'copy';
+          await api.post(`/convert/ftp/${endpoint}`, { ip: ftpIp, src: srcFull, dst: dstFull, isDir: item.isDir });
         } else {
           // SMB cut → rename
           await api.post(`/convert/sources/${smbId}/move`, { src: srcFull, dst: dstFull });
@@ -1413,10 +1411,10 @@ export default function FileBrowser({
         action: () => cutEntry(f),
         title: 'Cut to clipboard - moves on paste (within same source)',
       },
-      kind === 'local' && {
+      kind !== 'smb' && {
         label: '📋 Copy',
         action: () => copyEntry(f),
-        title: 'Copy to clipboard - duplicates on paste (local FS only)',
+        title: 'Copy to clipboard - duplicates on paste',
       },
       // Rename uses the same `move` endpoint per transport (local / ftp / smb)
       // by passing src and dst pointing at the same directory with a different
@@ -1959,7 +1957,7 @@ export default function FileBrowser({
                 </>
               )}
               <button className="btn btn-secondary" onClick={cutSelected}>✂ Cut</button>
-              {kind === 'local' && (
+              {kind !== 'smb' && (
                 <button className="btn btn-secondary" onClick={copySelected}>📋 Copy</button>
               )}
               {enableDelete && (

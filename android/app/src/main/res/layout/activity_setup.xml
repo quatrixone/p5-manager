@@ -68,6 +68,30 @@
             android:layout_marginTop="8dp"
             android:text="@string/scan_qr" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/remotePlay"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/remote_play_native" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/standalone"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/use_standalone" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/settings"
+            style="@style/Widget.Material3.Button.TextButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="@string/settings" />
+
         <TextView
             android:id="@+id/savedLabel"
             android:layout_width="wrap_content"

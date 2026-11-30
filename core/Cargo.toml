@@ -1,0 +1,90 @@
+# P5 Manager's Rust core, as a workspace: the domain on its own with no I/O in
+# it, one crate per outside thing it talks to, the HTTP layer above them, and a
+# thin binary per platform.
+#
+#   p5-domain    types and rules, pure - the settings bundle, the pairing, the
+#                DDP messages. Everything here is testable without a network.
+#   p5-store     the database (SQLite), with the schema the web UI reads.
+#   p5-console   the console itself: DDP, port probing, the payload loader and
+#                PS5 Dump Forge's API.
+#   p5-api       the API the React build calls, and that build served.
+#   p5-server    the self-hosted server and the desktop engine.
+#   p5-mobile    the same core inside the phone app (a library, started by JNI).
+[workspace]
+members = [
+    "crates/p5-domain",
+    "crates/p5-store",
+    "crates/p5-console",
+    "crates/p5-api",
+    "crates/p5-server",
+    "crates/p5-mobile",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+# MIT, like the rest of the project: chiaki's AGPL code stays behind p5rp,
+# which the core starts as a separate process.
+license = "MIT"
+repository = "https://github.com/quatrixone/ps5webpayload"
+
+[workspace.dependencies]
+# The marketplace publishes its download links encrypted with one shared,
+# public key, so every client needs AES-GCM to read them. Never a vault: the
+# key is in the open, and nothing secret goes through it.
+aes-gcm = "0.10.3"
+anyhow = "1.0.95"
+base64 = "0.22.1"
+# The browser's own transport, in pure Rust: the equivalent of the Node
+# backend's node-datachannel. Only the video path uses it. Pinned to the
+# 0.12 line: 0.21 is a sans-io rewrite with a different API, and nothing here
+# needs to drive the transport itself.
+webrtc = "0.13"
+axum = "0.8.1"
+# Already in the tree through axum and webrtc; a direct dependency so a
+# response body can be a stream of what a program is writing.
+futures-util = "0.3"
+hex = "0.4.3"
+# BitTorrent, where the Node backend has webtorrent. Only the download queue
+# uses it, and only for a magnet link or a .torrent.
+# Only the library, with rustls for the trackers it talks to - the same TLS
+# the rest of the core uses.
+librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls"] }
+# bundled: SQLite is compiled from source, so a cross build never hunts for a
+# system libsqlite3 - which is what breaks an Android NDK build.
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde_json = "1.0.135"
+serde = { version = "1.0.219", features = ["derive"] }
+sha2 = "0.10.8"
+tokio = { version = "1.43.0", features = ["rt-multi-thread", "macros", "net", "time", "process", "io-util", "fs", "sync"] }
+tower = "0.5.2"
+tracing = "0.1.41"
+tracing-subscriber = { version = "0.3.19", features = ["env-filter"] }
+
+p5-domain = { path = "crates/p5-domain" }
+p5-store = { path = "crates/p5-store" }
+p5-console = { path = "crates/p5-console" }
+p5-api = { path = "crates/p5-api" }
+
+# The rules the build enforces, rather than leaving them to review:
+# no panicking paths in library code, and clippy's correctness and
+# performance lints are errors.
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+perf = { level = "warn", priority = -1 }
+
+[profile.release]
+# A phone and a Docker image both care about size; this is also what makes the
+# panic path small enough to ship in a library.
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true

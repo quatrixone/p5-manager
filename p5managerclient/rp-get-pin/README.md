@@ -7,7 +7,7 @@ where the Settings → Remote Play menu on the PS5 refuses to show the PIN.
 
 This is a vendored copy of [idlesauce/ps5-remoteplay-get-pin](https://github.com/idlesauce/ps5-remoteplay-get-pin)
 with local patches; the compiled `rp-get-pin.elf` is copied to the payloads
-folder (`/data/payloads` in the Docker setup) and is invoked by the backend's `POST /api/remoteplay/get-pin` endpoint,
+folder (`/data/payloads` in the Docker setup) and is invoked by `POST /api/remoteplay/get-pin` (`core/crates/p5-api/src/handlers/pairing.rs`),
 which the Remote Play tab's "Auto-fetch PIN" button calls.
 
 In addition to streaming the PIN/User/Account ID over the TCP socket to
@@ -114,7 +114,7 @@ cp rp-get-pin.elf /data/payloads/
 External SDK still works via `PS5_PAYLOAD_SDK=/path/to/sdk make`.
 
 The backend picks up the new binary on next `GET /api/payloads` (the
-filesystem scan in `backend/src/lib/defaultPayloads.js` registers it
+payload scan in `core/crates/p5-api/src/handlers/payloads.rs` registers it
 idempotently). No container rebuild required as long as `/data/payloads`
 is bind-mounted (it is, per `docker-compose.yml`).
 

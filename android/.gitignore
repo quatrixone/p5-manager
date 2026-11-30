@@ -1,0 +1,6 @@
+# Gradle and the NDK's own build output
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties

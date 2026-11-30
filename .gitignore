@@ -1,26 +1,20 @@
 node_modules/
 data/
 dist/
+core/target/
 *.db
 *.pyc
 __pycache__/
 .env
 .DS_Store
 
-# Backups produced by the built-in editor (see backend/src/routes/builtin.js)
+# Backups produced by the built-in editor (core/.../handlers/builtin.rs)
 frontend/builtin/*.bak
 frontend/builtin/*.tmp-*
 
 # Vendored PS5 Payload SDK (35 MB binary toolchain — see p5managerclient/README.md).
 # Devs install it locally via the SDK bootstrapper; not committed.
 p5managerclient/sdk/
-
-# Output of the Windows portable build (.github/workflows/windows-portable.yml)
-dist-portable/
-
-# Generated host-side C array for the pinned LZ4 PackedStdio runtime.
-backend/third_party/lz4-compression/runtime_blob.c
-backend/third_party/lz4-compression/lz4-pack-cli
 
 # Local deploy/test scratch (real console data - never commit).
 deploy-local/

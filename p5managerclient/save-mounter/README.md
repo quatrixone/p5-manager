@@ -3,7 +3,7 @@
 Mounts PS5 save data - the console's own, and PS4 saves of backwards-
 compatible games - read/write under `/mnt/pfs/`, and creates new saves. A
 TCP command server on port 9090; P5 Manager drives it from
-**File Ops → Saves** (`backend/src/lib/saveMounter.js`).
+**File Ops → Saves** (`core/crates/p5-domain/src/save_mounter.rs` and `p5-console/src/save_mounter.rs`).
 
 `main.c` is the payload of
 [n0llptr/Playstation-5-Save-Mounter](https://github.com/n0llptr/Playstation-5-Save-Mounter)

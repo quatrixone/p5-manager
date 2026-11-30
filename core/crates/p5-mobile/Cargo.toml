@@ -1,0 +1,25 @@
+[package]
+name = "p5-mobile"
+description = "The same core inside the Android app, started over JNI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+# The phone loads it with System.loadLibrary.
+crate-type = ["cdylib"]
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+axum.workspace = true
+p5-api.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+tracing-subscriber.workspace = true

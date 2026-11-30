@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import Convert from './Convert';
 import Downloader from './Downloader';
-import Queue from './Queue';
 import FileBrowser from './FileBrowser';
 import DualPane from './DualPane';
 import GameCompressor from './GameCompressor';
@@ -55,15 +54,13 @@ const TABS = [
   { key: 'convert',  label: 'Convert',  icon: '🔄', countKeys: ['convert'] },
   { key: 'download', label: 'Download', icon: '⬇️', countKeys: ['download'] },
   { key: 'saves',    label: 'Saves',    icon: '💾' },
-  // 'queue' key kept stable for localStorage migration; the label is now
-  // "Tasks" everywhere users see it.
-  { key: 'queue',    label: 'Tasks',    icon: '📋', countKeys: ['download', 'extract', 'convert', 'upload'] },
 ];
 
-export default function FileOps({ profiles, onNotification }) {
+export default function FileOps({ profiles, onNotification, onOpenTasks }) {
   const { mode } = usePlatform();
   const [subTab, setSubTab] = useState(() => {
-    try { return localStorage.getItem(STORAGE_TAB) || 'files'; } catch (_) { return 'files'; }
+    // 'queue' used to be a sub-tab here; Tasks is its own section now.
+    try { const t = localStorage.getItem(STORAGE_TAB); return !t || t === 'queue' ? 'files' : t; } catch (_) { return 'files'; }
   });
   // When a file is "Convert now"-d from a different sub-tab, we stash it and
   // bounce to the Convert tab which picks it up via `initialPick`.
@@ -106,7 +103,7 @@ export default function FileOps({ profiles, onNotification }) {
     setBrowsedConsoleType(String(platform || '').toLowerCase() || null);
   }, []);
 
-  const openQueue = useCallback(() => switchTab('queue'), [switchTab]);
+  const openQueue = useCallback(() => onOpenTasks?.(), [onOpenTasks]);
   const sendToConvert = useCallback((pick) => {
     setPendingConvertPick(pick);
     switchTab('convert');
@@ -234,8 +231,7 @@ export default function FileOps({ profiles, onNotification }) {
             onPickConsumed={() => setPendingSavePick(null)}
           />
         )}
-        {subTab === 'queue' && <Queue />}
-      </div>
+        </div>
     </div>
   );
 }

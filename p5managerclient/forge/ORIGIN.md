@@ -1,11 +1,11 @@
-PS5 Dump Forge 0.5.6, the console payload (`ps5-dump-forge-0.5.6-ps5.elf`).
+PS5 Dump Forge 0.5.7, the console payload (`ps5-dump-forge-0.5.7-ps5.elf`).
 
-SHA-256: f0415aab6ded1cdf875418b6683ab56aeae3721492af99fba71b08c2c351f82f
-Size: 18,549,840 bytes
+SHA-256: 83a7e82a9070a671953d96e4acfc909697505281e4a023a2c6411316c2c1ce6c
+Size: 18,582,608 bytes
 
 Taken unchanged from the project's own release, whose published SHA256SUMS
 was checked before it was copied here:
-https://github.com/quer3q/ps5-dump-forge/releases/tag/v0.5.6
+https://github.com/quer3q/ps5-dump-forge/releases/tag/v0.5.7
 
 It serves a REST API on TCP 8095 and converts a game on the console between
 a folder, `.exfat`, `.ffpkg`, `.ffpfs`, `.ffpfsc`, `.pkg` and LZ4 or zstd

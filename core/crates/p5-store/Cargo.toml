@@ -1,0 +1,16 @@
+[package]
+name = "p5-store"
+description = "P5 Manager's database: the schema the web UI reads, on SQLite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+p5-domain.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true

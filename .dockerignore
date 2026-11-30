@@ -1,2 +1,5 @@
-backend/third_party/lz4-compression/runtime_blob.c
-backend/third_party/lz4-compression/lz4-pack-cli
+node_modules
+frontend/dist
+core/target
+data
+.git

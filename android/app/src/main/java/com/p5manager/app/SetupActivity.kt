@@ -36,7 +36,7 @@ class SetupActivity : AppCompatActivity() {
         store = ServerStore(this)
         // Straight in when this phone has been here before; the UI below is
         // for the first run and for switching.
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_PICK, false).not()) {
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_PICK, false).not() && store.useServer) {
             store.current?.let { open(it); return }
         }
         setContentView(R.layout.activity_setup)
@@ -64,6 +64,17 @@ class SetupActivity : AppCompatActivity() {
                 setDesiredBarcodeFormats(ScanOptions.QR_CODE)
             })
         }
+        findViewById<MaterialButton>(R.id.standalone).setOnClickListener {
+            store.useServer = false
+            startActivity(Intent(this, MainActivity::class.java))
+            finish()
+        }
+        findViewById<MaterialButton>(R.id.remotePlay).setOnClickListener {
+            startActivity(com.p5manager.app.rp.ConsolesActivity.intent(this))
+        }
+        findViewById<MaterialButton>(R.id.settings).setOnClickListener {
+            startActivity(SettingsActivity.intent(this))
+        }
         showSaved()
     }
 
@@ -87,6 +98,7 @@ class SetupActivity : AppCompatActivity() {
 
     private fun open(server: Server) {
         store.remember(server)
+        store.useServer = true
         startActivity(Intent(this, MainActivity::class.java))
         finish()
     }

@@ -35,6 +35,15 @@ fun normalizeServerUrl(input: String): String? {
 class ServerStore(context: Context) {
     private val prefs = context.getSharedPreferences("servers", Context.MODE_PRIVATE)
 
+    /**
+     * Whether this phone runs P5 Manager itself (the default) or opens one on
+     * the network. Standalone needs no server at all: the app serves the same
+     * web UI and talks to the console directly.
+     */
+    var useServer: Boolean
+        get() = prefs.getBoolean("use_server", false) && current != null
+        set(value) = prefs.edit().putBoolean("use_server", value).apply()
+
     var current: Server?
         get() = prefs.getString("current", null)?.let { url -> all().firstOrNull { it.url == url } }
         set(value) = prefs.edit().apply {

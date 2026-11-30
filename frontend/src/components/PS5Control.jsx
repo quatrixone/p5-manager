@@ -15,6 +15,7 @@ import useVisiblePolling from '../hooks/useVisiblePolling';
 import Badge from './UI/Badge';
 import { api, apiSafe } from '../lib/api.js';
 import { usePs5Status } from '../contexts/Ps5StatusContext';
+import { useCapabilities } from '../App.jsx';
 
 // P5 Control top-level sub-tabs. 'control' is the default and contains
 // the live RP playback path (Start session, video preview, controller,
@@ -41,6 +42,9 @@ function PS5Control({ profiles, onNotification, onProfilesChanged }) {
   // each other whenever the console was DDP-reachable but the payload
   // host wasn't loaded (e.g. right after Wake). One shared poll now.
   const ps5Status = usePs5Status();
+  // On the phone the session is the app's own native one, not a stream
+  // relayed by a server - the web player has nothing to play here.
+  const nativeRemotePlay = useCapabilities().features?.remoteplay_native && typeof window !== 'undefined' && window.P5MAndroid;
   const [waking, setWaking] = useState(false);
   const [standbyBusy, setStandbyBusy] = useState(false);
   const [stoppingSession, setStoppingSession] = useState(false);
@@ -402,14 +406,35 @@ function PS5Control({ profiles, onNotification, onProfilesChanged }) {
             <span className="comp-card-title">🕹️ PS Remote Play</span>
           </div>
           <div className="comp-card-body">
-            <RemotePlay
-              profiles={profiles}
-              onNotification={showToast}
-              onProfilesChanged={onProfilesChanged}
-              onScriptsChange={fetchScripts}
-              scripts={scripts}
-              view="main"
-            />
+            {nativeRemotePlay ? (
+              <div className="flex-col gap-sm">
+                <div className="text-sm text-muted">
+                  Remote Play runs on this phone itself - the picture comes straight from the
+                  console into the phone's own decoder, with the touch pad or a gamepad.
+                </div>
+                <div className="flex gap-sm" style={{ flexWrap: 'wrap' }}>
+                  <button
+                    className="btn btn-primary"
+                    disabled={!defaultProfile?.ip_address}
+                    onClick={() => window.P5MAndroid.openRemotePlay(defaultProfile.ip_address)}
+                  >
+                    ▶ Play on this phone
+                  </button>
+                  <button className="btn btn-secondary" onClick={() => window.P5MAndroid.openConsoles()}>
+                    🔗 Pair a console
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <RemotePlay
+                profiles={profiles}
+                onNotification={showToast}
+                onProfilesChanged={onProfilesChanged}
+                onScriptsChange={fetchScripts}
+                scripts={scripts}
+                view="main"
+              />
+            )}
           </div>
         </div>
       )}

@@ -1,7 +1,7 @@
 // Maintainer migration utility; does not compile or package the app.
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { encodeCatalog, decodeCatalog } from '../backend/src/lib/catalogLinks.js';
+import { encodeCatalog, decodeCatalog } from './lib/catalogLinks.js';
 const payloads = decodeCatalog(JSON.parse(fs.readFileSync(new URL('../frontend/builtin/payloads.json', import.meta.url))));
 fs.mkdirSync(new URL('../store/payloads/', import.meta.url), { recursive: true });
 for (const entry of payloads) {

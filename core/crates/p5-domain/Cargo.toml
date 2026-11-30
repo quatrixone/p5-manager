@@ -1,0 +1,17 @@
+[package]
+name = "p5-domain"
+description = "P5 Manager's types and rules: no sockets, no database, no files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aes-gcm.workspace = true
+anyhow.workspace = true
+hex.workspace = true
+serde_json.workspace = true
+sha2.workspace = true

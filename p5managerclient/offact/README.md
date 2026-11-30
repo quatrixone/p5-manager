@@ -80,7 +80,7 @@ cp offact.elf /data/payloads/
 
 External SDK still works via `PS5_PAYLOAD_SDK=/path/to/sdk make`.
 
-The backend's `POST /api/remoteplay/activate-account` endpoint picks up
+`POST /api/remoteplay/activate-account` (`core/.../handlers/pairing.rs`) picks up
 the new binary automatically from the payloads folder.
 
 ## Stdout format

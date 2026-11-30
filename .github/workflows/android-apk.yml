@@ -10,6 +10,9 @@ on:
   pull_request:
     paths:
       - 'android/**'
+      - 'rpnative/**'
+      - 'core/**'
+      - 'frontend/**'
       - '.github/workflows/android-apk.yml'
   workflow_dispatch:
 
@@ -38,7 +41,34 @@ jobs:
           packages: ''
 
       - name: Android SDK packages
-        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0"
+        run: sdkmanager --install "platforms;android-35" "build-tools;35.0.0" "ndk;27.2.12479018" "cmake;3.22.1"
+
+      # Two native pieces travel in the APK: the Rust core (the same crates as
+      # the server) and the Remote Play helper. chiaki generates its protobuf
+      # code with the host python at build time, and builds OpenSSL, json-c and
+      # miniupnpc for the phone itself.
+      - name: Native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends python3-protobuf
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+          key: android-apk
+
+
+      # The app serves the project's own web UI out of the APK, so the
+      # frontend is built before the APK is.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Build the web interface
+        run: |
+          cd frontend && npm ci && npm run build
 
       - uses: gradle/actions/setup-gradle@v4
 

@@ -53,11 +53,10 @@ export default defineConfig({
   root: '.',
   base: './',
   build: {
-    // Output as a sibling of backend/src/ so the production server
-    // (which serves `__dirname/../dist`) finds it the same way locally
-    // and inside the Docker image. The Dockerfile copies this directory
-    // into /app/dist for the runtime stage.
-    outDir: '../backend/dist',
+    // The core serves a directory, and this is it: frontend/dist. The
+    // Dockerfile copies it into /app/dist for the runtime stage, and the
+    // Android build packs it into the APK's assets.
+    outDir: 'dist',
     emptyOutDir: true
   },
   server: {

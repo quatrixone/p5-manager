@@ -7,7 +7,7 @@ name: Marketplace
 
 on:
   pull_request:
-    paths: ['store/**', 'scripts/build-store-index.mjs', 'backend/src/lib/storeItem.js', 'backend/src/lib/catalogLinks.js', 'scripts/store-accept.mjs', 'backend/src/lib/storeOwnership.js']
+    paths: ['store/**', 'scripts/**']
   issues:
     types: [labeled]
 

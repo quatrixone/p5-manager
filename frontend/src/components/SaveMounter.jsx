@@ -4,7 +4,7 @@ import { api } from '../lib/api.js';
 const API = '/saves';
 // Where Apollo Save Tool on a PS4 puts "export decrypted save files": on
 // the internal drive or on a USB drive.
-// Kept in step with APOLLO_DIRS in backend/src/routes/saves.js.
+// Kept in step with the Apollo folders in core/.../handlers/saves.rs.
 const PS4_PLACES = ['/data/apollo/', '/mnt/usb0/PS4/APOLLO/', '/mnt/usb1/PS4/APOLLO/', '/data/fakeusb/PS4/APOLLO/', '/mnt/usb0/', '/mnt/usb1/'];
 
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : '');

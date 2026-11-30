@@ -1,0 +1,27 @@
+[package]
+name = "p5-console"
+description = "Talking to the console: DDP, the payload loader and PS5 Dump Forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+hex.workspace = true
+flate2 = "1.1.11"
+# Already in the tree (through webrtc): the machine's own addresses, which is
+# how "find my consoles" knows which networks to ask on.
+network-interface = "2.0.5"
+p5-domain.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+suppaftp = "13.0.0"
+tar = "0.4.46"
+tokio.workspace = true
+tracing.workspace = true
+zip = { version = "9.8.2", default-features = false, features = ["deflate"] }

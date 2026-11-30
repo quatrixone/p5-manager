@@ -8,7 +8,7 @@ templates and input scripts shared by users.
 (`store/` on `main`), so a catalog change needs no app release. The files
 here are the history of the curated items that were moved there, kept for
 one release so the switch can be undone by reverting a single constant
-(`STORE_REPO` in `backend/src/lib/storeItem.js`). The workflow and issue
+(`STORE_REPO` in `scripts/lib/storeItem.js`). The workflow and issue
 template beside them are part of that history too and no longer run for
 submissions.
 
@@ -61,7 +61,7 @@ Nothing pirated, and nothing that links to it.
     node scripts/build-store-index.mjs          # rebuild index.json
     node scripts/build-store-index.mjs --check  # what CI runs
 
-The rules are in [`backend/src/lib/storeItem.js`](../backend/src/lib/storeItem.js),
+The rules are in [`scripts/lib/storeItem.js`](../scripts/lib/storeItem.js),
 shared by the app and the workflow.
 
 ## Platform catalogs and direct import

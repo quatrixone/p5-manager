@@ -1,6 +1,7 @@
 package com.p5manager.app
 
 import android.annotation.SuppressLint
+import android.webkit.JavascriptInterface
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -14,11 +15,17 @@ import android.webkit.WebViewClient
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import com.p5manager.app.core.Core
+import com.p5manager.app.rp.ConsolesActivity
+import com.p5manager.app.rp.RemotePlayActivity
+import com.p5manager.app.rp.RpStore
 
 /**
- * The manager itself: the web UI of the server this phone is pointed at.
- * Remote Play still plays the server's stream here; the native session
- * takes its place in the next stage, and this stays the fallback.
+ * P5 Manager on the phone. By default the app is the whole thing: the Rust core
+ * (the same code as the server and the desktop app) runs inside it, serves the
+ * same web interface and talks straight to the console - PS5 Dump Forge does
+ * the work there, and Remote Play is the native session. Pointing the phone at
+ * a P5 Manager server instead still works, and then this is that server's UI.
  */
 class MainActivity : AppCompatActivity() {
     private lateinit var store: ServerStore
@@ -30,9 +37,15 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = ServerStore(this)
-        val server = store.current ?: run {
-            startActivity(Intent(this, SetupActivity::class.java).putExtra(SetupActivity.EXTRA_PICK, true))
-            finish()
+        // Standalone is the app itself: the Rust core answers the API and
+        // serves the interface. A server is the other way round.
+        val server = if (store.useServer) store.current else null
+        val startUrl = server?.url ?: Core.baseUrl(applicationContext) ?: run {
+            AlertDialog.Builder(this)
+                .setMessage(R.string.core_failed)
+                .setPositiveButton(R.string.switch_server) { _, _ -> pickServer() }
+                .setCancelable(false)
+                .show()
             return
         }
 
@@ -50,12 +63,15 @@ class MainActivity : AppCompatActivity() {
             loadWithOverviewMode = true
             setSupportZoom(false)
         }
+        // The app's own API and Remote Play are on this phone, so the page
+        // can ask for them by name instead of through HTTP.
+        web.addJavascriptInterface(Bridge(), "P5MAndroid")
         web.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 // Keep the manager in the app; send anything else (a project
                 // page, a GitHub issue) to the browser.
                 val host = request.url.host ?: return false
-                return if (server.url.contains(host)) false else {
+                return if (startUrl.contains(host)) false else {
                     startActivity(Intent(Intent.ACTION_VIEW, request.url))
                     true
                 }
@@ -64,8 +80,8 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
                 AlertDialog.Builder(this@MainActivity)
-                    .setMessage(getString(R.string.offline, server.url))
-                    .setPositiveButton(R.string.retry) { _, _ -> view.loadUrl(server.url) }
+                    .setMessage(getString(R.string.offline, startUrl))
+                    .setPositiveButton(R.string.retry) { _, _ -> view.loadUrl(startUrl) }
                     .setNegativeButton(R.string.switch_server) { _, _ -> pickServer() }
                     .setCancelable(false)
                     .show()
@@ -101,7 +117,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        web.loadUrl(savedInstanceState?.getString(STATE_URL) ?: server.url)
+        web.loadUrl(savedInstanceState?.getString(STATE_URL) ?: startUrl)
     }
 
     private fun pickServer() {
@@ -112,6 +128,24 @@ class MainActivity : AppCompatActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putString(STATE_URL, web.url)
+    }
+
+    /** What the page can ask the phone for; nothing a web page could do itself. */
+    private inner class Bridge {
+        @JavascriptInterface
+        fun openRemotePlay(ip: String) {
+            val console = RpStore(this@MainActivity).consoles.firstOrNull { it.ip == ip }
+            runOnUiThread {
+                if (console == null) startActivity(ConsolesActivity.intent(this@MainActivity))
+                else startActivity(RemotePlayActivity.intent(this@MainActivity, console))
+            }
+        }
+
+        @JavascriptInterface
+        fun openConsoles() = runOnUiThread { startActivity(ConsolesActivity.intent(this@MainActivity)) }
+
+        @JavascriptInterface
+        fun openAppSettings() = runOnUiThread { startActivity(SettingsActivity.intent(this@MainActivity)) }
     }
 
     override fun onDestroy() {

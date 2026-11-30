@@ -1,0 +1,5 @@
+# Android: the NDK's clang is the linker. cargo-ndk sets this up by itself, so
+# this is only for a plain `cargo build --target aarch64-linux-android` with
+# ANDROID_NDK_HOME pointing at the NDK.
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

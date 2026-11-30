@@ -5,7 +5,7 @@ import Badge from './UI/Badge';
 import RemoteSourcesSection from './RemoteSourcesSection';
 import { api, apiSafe, putSetting } from '../lib/api.js';
 
-// Same defaults as backend/src/lib/ftpPort.js.
+// Same defaults as p5_domain::profile / p5_console::ftp::port_for.
 const defaultFtpPort = (consoleType) => (consoleType === 'ps4' ? 2121 : 2120);
 const FULLSCREEN_TRANSPARENCY_KEY = 'p5manager.fullscreenControllerTransparency';
 
@@ -19,6 +19,10 @@ function readFullscreenTransparencySetting() {
 function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete, onProfileSetDefault }) {
   const [activeTab, setActiveTab] = useState('profiles');
   const [backupStatus, setBackupStatus] = useState('');
+  // Export / import of everything this installation was set up with. The file
+  // holds the pairing keys and the FTP login, so the UI says so.
+  const [transferStatus, setTransferStatus] = useState('');
+  const settingsFileRef = useRef(null);
   const [restoreFile, setRestoreFile] = useState(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [editingProfile, setEditingProfile] = useState(null);
@@ -412,11 +416,67 @@ function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete,
     </div>
   );
 
+  const exportSettings = async () => {
+    setTransferStatus('');
+    try {
+      const bundle = await api.get('/settings/export');
+      const url = URL.createObjectURL(new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `p5manager-settings-${bundle.exported_at.slice(0, 10)}.json`;
+      link.click();
+      URL.revokeObjectURL(url);
+      const consoles = bundle.profiles?.length || 0;
+      setTransferStatus(`Exported ${Object.keys(bundle.settings || {}).length} settings and ${consoles} console${consoles === 1 ? '' : 's'}`);
+    } catch (e) {
+      setTransferStatus(`Export failed: ${e.message}`);
+    }
+  };
+
+  const importSettings = async (file) => {
+    if (!file) return;
+    setTransferStatus('');
+    try {
+      const result = await api.post('/settings/import', JSON.parse(await file.text()));
+      const parts = [`${result.settings} settings`, `${result.consoles} console${result.consoles === 1 ? '' : 's'}`];
+      if (result.sequences) parts.push(`${result.sequences} sequence${result.sequences === 1 ? '' : 's'}`);
+      if (result.skipped_sequences) parts.push(`${result.skipped_sequences} sequence(s) skipped - their console is not here`);
+      setTransferStatus(`Imported ${parts.join(', ')}. Reload the page to see them.`);
+    } catch (e) {
+      setTransferStatus(`Import failed: ${e.message}`);
+    }
+  };
+
   const renderConfig = () => (
     <div className="flex-col gap-md">
       <h2 className="font-bold" style={{ fontSize: '1.25rem' }}>Configuration</h2>
 
       <AppQr />
+
+      <div className="comp-card">
+        <div className="comp-card-body">
+          <div className="font-bold mb-sm">Settings file</div>
+          <div className="text-xs text-muted mb-md">
+            Everything this P5 Manager was set up with - the settings, the consoles with their
+            Remote Play pairing, and the autoload sequences - as one file, to move to another
+            installation or keep as a backup. It contains the pairing keys and the FTP login,
+            so keep it to yourself. The phone app reads the same thing straight off this server:
+            enter this address in its Settings.
+          </div>
+          <div className="flex gap-sm" style={{ flexWrap: 'wrap' }}>
+            <button className="btn btn-primary" onClick={exportSettings}>⬇ Export settings</button>
+            <button className="btn btn-secondary" onClick={() => settingsFileRef.current?.click()}>⬆ Import settings</button>
+            <input
+              ref={settingsFileRef}
+              type="file"
+              accept="application/json,.json"
+              style={{ display: 'none' }}
+              onChange={e => { importSettings(e.target.files?.[0]); e.target.value = ''; }}
+            />
+          </div>
+          {transferStatus && <div className="mt-sm text-sm">{transferStatus}</div>}
+        </div>
+      </div>
 
       <div className="comp-card">
         <div className="comp-card-body">

@@ -5,6 +5,7 @@ import { parseLine, buildOskInputs, AVAILABLE_COMMANDS } from '../lib/inputScrip
 import ScriptRunner from './ScriptRunner';
 import SessionTabBar from './SessionTabBar';
 import RemotePlayVideo, { webrtcPlayable } from './RemotePlayVideo';
+import BrowserController from './BrowserController';
 import RemotePlayPairing from './RemotePlayPairing';
 import { pairRemotePlay, sameAccountId } from '../lib/remotePlayPairing.js';
 import { payloadMatchesPlatform } from '../lib/payloadPlatform.js';
@@ -2520,6 +2521,10 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
         )}
       </Section>
       )}
+
+      {view !== 'settings' && <Section title="🎮 Computer controller">
+        <BrowserController sessionId={liveSession ? sessionId : ''} sendInput={sendInput} sendTouchpadTap={sendTouchpadTap} />
+      </Section>}
 
       {(view === 'settings' || (view === 'all' && effectiveShowSetup)) && (
         <RemotePlayPairing key={profile?.id}
