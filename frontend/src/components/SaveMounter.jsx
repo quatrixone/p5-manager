@@ -171,6 +171,13 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   const [dest, setDest] = useState('');
   const [gameJobs, setGameJobs] = useState([]);
   const [filter, setFilter] = useState('');
+  const [tab, setTab] = useState(() => {
+    try { return localStorage.getItem('saves.tab') === 'saves' ? 'saves' : 'games'; } catch (_) { return 'games'; }
+  });
+  const pickTab = (next) => {
+    setTab(next);
+    try { localStorage.setItem('saves.tab', next); } catch (_) { /* private window */ }
+  };
 
   const notifyErr = (e) => onNotification?.(e.message, 'error');
   const refreshBackups = useCallback(async () => {
@@ -389,22 +396,33 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
     setSrcKind('ps4');
     if (from) setSrcPid(String(from.id));
     pickFolder(initialPick.path);
+    pickTab('saves');
     onPickConsumed?.();
     document.getElementById('save-transfer')?.scrollIntoView({ behavior: 'smooth' });
   }, [initialPick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // What the list shows, filtered by the search box.
+  // What each tab lists, filtered by its search box. The Games tab is about
+  // the game itself, so the ones already on the PS5 come last; the Saves tab
+  // only shows a game that has a save or a backup to do something with.
   const groups = useMemo(() => {
     if (!match) return [];
     const needle = filter.trim().toLowerCase();
-    const keep = (rows) => rows.filter((r) => !needle
-      || r.name.toLowerCase().includes(needle) || r.title.toLowerCase().includes(needle));
-    return [
-      ['On both consoles', '', keep(match.both)],
-      ['On the PS5 as its own build', 'The PS5 runs these under a title id of its own.', keep(match.otherVersion)],
-      ['Only on the PS4', 'Carry the game itself over, then let it make a save on the PS5 and copy the save in.', keep(match.ps4Only)],
-    ].filter(([, , rows]) => rows.length > 0);
-  }, [match, filter]);
+    const keep = (rows) => rows.filter((r) => (!needle
+      || r.name.toLowerCase().includes(needle) || r.title.toLowerCase().includes(needle))
+      && (tab === 'games' || r.save || backups.some((b) => b.title === r.title)));
+    const named = tab === 'games'
+      ? [
+        ['Not on the PS5 yet', 'Carried over as the package the PS4 installed it from.', keep(match.ps4Only)],
+        ['On the PS5 as its own build', 'The PS5 runs these under a title id of its own - nothing to carry.', keep(match.otherVersion)],
+        ['Already on the PS5', '', keep(match.both)],
+      ]
+      : [
+        ['On both consoles', '', keep(match.both)],
+        ['On the PS5 as its own build', 'The PS5 runs these under a title id of its own.', keep(match.otherVersion)],
+        ['Only on the PS4', 'Nothing to copy a save into yet - carry the game over first, under Games.', keep(match.ps4Only)],
+      ];
+    return named.filter(([, , rows]) => rows.length > 0);
+  }, [match, filter, tab, backups]);
 
   // A backup as the source of a copy into a PS5 save: the manual form below
   // is where the destination is chosen.
@@ -420,7 +438,7 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   // The backups this app has, newest first per game.
   const backupsOf = (title) => backups.filter((b) => b.title === title);
 
-  const matchRow = (r) => {
+  const matchRow = (r, mode) => {
     const pkg = pkgs[r.title];
     const carrying = gameJobs.find((j) => j.title === r.title && isActive(j.status));
     const mine = backupsOf(r.title);
@@ -449,7 +467,7 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
               </div>
             </div>
             <div className="flex gap-xs flex-wrap items-center">
-              {!r.onPs5 && (
+              {mode === 'games' && !r.onPs5 && (
                 <button
                   className="btn btn-sm btn-primary"
                   onClick={() => copyGame(r)}
@@ -461,7 +479,8 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
                   {carrying ? `🎮 ${carrying.progress ?? 0}%` : '🎮 Copy game to PS5'}
                 </button>
               )}
-              {r.save && (r.onPs5 || r.ps5Other) && (
+              {mode === 'games' && r.onPs5 && <span className="text-xs text-muted">Nothing to carry over</span>}
+              {mode === 'saves' && r.save && (r.onPs5 || r.ps5Other) && (
                 <button
                   className={`btn btn-sm ${r.ps5Other ? 'btn-secondary' : 'btn-primary'}`}
                   onClick={() => transferGame(r)}
@@ -470,13 +489,13 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
                   {r.ps5Other ? `💾 Save → ${r.ps5Other}` : '💾 Copy save to PS5'}
                 </button>
               )}
-              {r.save && (
+              {mode === 'saves' && r.save && (
                 <button className="btn btn-sm btn-secondary" onClick={() => backupPs4(r.title)} disabled={job?.state === 'running'}
                   title="Copy every save this game has on the PS4 to this computer, decrypted">
                   ⬇ Back up save
                 </button>
               )}
-              {mine.length > 0 && (
+              {mode === 'saves' && mine.length > 0 && (
                 <a className="btn btn-sm btn-secondary" href={zipUrl(mine[0].folder)} download
                   title={`Download ${mine[0].name} as a zip`}>
                   ⬇ Download save
@@ -484,7 +503,7 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
               )}
             </div>
           </div>
-          {carrying && <ProgressBar value={carrying.progress ?? 0} label={carrying.stage || 'copying'} />}
+          {mode === 'games' && carrying && <ProgressBar value={carrying.progress ?? 0} label={carrying.stage || 'copying'} />}
         </div>
       </div>
     );
@@ -518,25 +537,35 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   return (
     <div>
       <JobBox job={job} onClose={() => setJob(null)} />
+      <div className="tabs mt-sm">
+        <button className={`tab-item ${tab === 'games' ? 'active' : ''}`} aria-pressed={tab === 'games'} onClick={() => pickTab('games')}>🎮 Games</button>
+        <button className={`tab-item ${tab === 'saves' ? 'active' : ''}`} aria-pressed={tab === 'saves'} onClick={() => pickTab('saves')}>💾 Saves</button>
+      </div>
       <div className="comp-card mt-sm">
         <div className="comp-card-body">
           <div className="flex items-center justify-between gap-sm flex-wrap mb-sm">
-            <span className="font-bold">🎮 Games &amp; saves</span>
+            <span className="font-bold">{tab === 'games' ? '🎮 Games on the PS4' : '💾 Saves per game'}</span>
             <div className="flex gap-xs flex-wrap">
-              <button className="btn btn-sm btn-secondary" onClick={() => backupPs4()} disabled={!srcPid || job?.state === 'running'}
-                title="Copy every save on the PS4 to this computer, decrypted">
-                ⬇ Back up all PS4 saves
-              </button>
+              {tab === 'saves' && (
+                <button className="btn btn-sm btn-secondary" onClick={() => backupPs4()} disabled={!srcPid || job?.state === 'running'}
+                  title="Copy every save on the PS4 to this computer, decrypted">
+                  ⬇ Back up all PS4 saves
+                </button>
+              )}
               <button className="btn btn-sm btn-secondary" onClick={loadMatch} disabled={matchBusy || !srcPid || !pid}>
                 {matchBusy ? 'Looking…' : '↻ Refresh'}
               </button>
             </div>
           </div>
           <div className="text-xs text-muted mb-sm">
-            Every game on the PS4, with its package, its save and the backups kept here. A game is carried over as
-            its own <code>app.pkg</code> (and update) straight from one console to the other - the PS5 plays it
-            through ShadowMountPlus, which scans the folder it lands in. A save is a separate copy, and the PS5 has
-            to have made one of its own first.
+            {tab === 'games'
+              ? <>A game is carried over as its own <code>app.pkg</code> (and its update) straight from one console
+                to the other - nothing passes through this computer. The PS5 plays it through ShadowMountPlus,
+                which scans the folder it lands in. A game installed from a disc keeps no package, so it cannot
+                be carried.</>
+              : <>A save is a copy of its own, and the PS5 has to have made one first: start the game there, let
+                it save once, then copy the PS4's save in. Backups are kept on this computer and can be
+                downloaded as a zip.</>}
           </div>
           {ps4s.length === 0 && <div className="text-sm text-muted">No PS4 profile - add one under Settings → Profiles (console type PS4).</div>}
           <div className="flex gap-sm flex-wrap mb-sm">
@@ -545,17 +574,24 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
                 {ps4s.map((p) => <option key={p.id} value={p.id}>PS4: {p.name}</option>)}
               </select>
             )}
+            {tab === 'games' && ps5s.length > 1 && (
+              <select className="select" value={pid} onChange={(e) => { setPid(e.target.value); setMatch(null); }} style={{ flex: '1 1 160px', minHeight: 40 }}>
+                {ps5s.map((p) => <option key={p.id} value={p.id}>PS5: {p.name}</option>)}
+              </select>
+            )}
             <input className="input" placeholder="Search games…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ flex: '2 1 200px', minHeight: 40 }} />
-            <select className="select" value={dest} onChange={(e) => setDest(e.target.value)} style={{ flex: '1 1 200px', minHeight: 40 }} title="Where a carried game lands on the PS5">
-              {dests.length === 0 && <option value="">No writable folder on the PS5 yet</option>}
-              {dests.map((d) => (
-                <option key={d.path} value={d.path}>
-                  → {d.path}{d.available_bytes ? ` (${fmtBytes(d.available_bytes)} free)` : ''}
-                </option>
-              ))}
-            </select>
+            {tab === 'games' && (
+              <select className="select" value={dest} onChange={(e) => setDest(e.target.value)} style={{ flex: '1 1 200px', minHeight: 40 }} title="Where a carried game lands on the PS5">
+                {dests.length === 0 && <option value="">No writable folder on the PS5 yet</option>}
+                {dests.map((d) => (
+                  <option key={d.path} value={d.path}>
+                    → {d.path}{d.available_bytes ? ` (${fmtBytes(d.available_bytes)} free)` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
           </div>
-          {gameJobs.filter((j) => isActive(j.status)).length > 0 && (
+          {tab === 'games' && gameJobs.filter((j) => isActive(j.status)).length > 0 && (
             <div className="text-xs text-muted mb-sm">
               {gameJobs.filter((j) => isActive(j.status)).length} game copy in progress - it keeps going if you leave this screen.
             </div>
@@ -566,12 +602,14 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
             <div key={label}>
               <div className="font-bold mt-md">{label}</div>
               {hint && <div className="text-xs text-muted">{hint}</div>}
-              {rows.map(matchRow)}
+              {rows.map((r) => matchRow(r, tab))}
             </div>
           ))}
         </div>
       </div>
 
+      {tab === 'saves' && (
+      <>
       <div className="comp-card mt-sm">
         <div className="comp-card-body">
           <div className="flex items-center justify-between gap-sm flex-wrap mb-sm">
@@ -753,6 +791,8 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
           <div className="text-xs text-muted mt-xs">The save's sce_sys folder is left as the PS5 made it.</div>
         </details>
       </div>
+      </>
+      )}
     </div>
   );
 }
