@@ -86,7 +86,8 @@ the programs the core drives (7-Zip, unar, unrar, tar, smbclient, ffmpeg,
 iproute2), `p5rp` beside the core for Remote Play, and nothing else. No Node,
 no Python, no sudo, and no loop devices - the core writes exFAT images
 itself, so no `SYS_ADMIN` capability and no `/dev/loop*` passthrough. It is
-337 MB against the 1.4 GB the Node image was.
+930 MB against the 1.4 GB the Node image was - most of it ffmpeg and
+the Debian runtime, not the core itself.
 
 ## Working on it
 
