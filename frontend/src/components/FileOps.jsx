@@ -20,6 +20,7 @@ function useQueueCounts() {
     extract: 0,
     convert: 0,
     upload: 0,
+    'ps4-game': 0,
     total: 0,
   });
 
@@ -34,9 +35,10 @@ function useQueueCounts() {
       extract: (q?.extract?.items || []).filter(i => isActive(i.status)).length,
       convert: (q?.convert?.items || []).filter(i => isActive(i.status)).length,
       upload: (q?.upload?.items || []).filter(i => isActive(i.status)).length,
+      'ps4-game': (q?.['ps4-game']?.items || []).filter(i => isActive(i.status)).length,
       download: (Array.isArray(dl) ? dl : []).filter(j => isActive(j.status)).length,
     };
-    c.total = c.extract + c.convert + c.upload + c.download;
+    c.total = c.extract + c.convert + c.upload + c.download + c['ps4-game'];
     setCounts(c);
   }, []);
 
@@ -53,7 +55,7 @@ const TABS = [
   { key: 'files',    label: 'Browse',   icon: '📁', countKeys: ['upload', 'extract'] },
   { key: 'convert',  label: 'Convert',  icon: '🔄', countKeys: ['convert'] },
   { key: 'download', label: 'Download', icon: '⬇️', countKeys: ['download'] },
-  { key: 'saves',    label: 'Saves',    icon: '💾' },
+  { key: 'saves',    label: 'Games & saves', icon: '🎮', countKeys: ['ps4-game'] },
 ];
 
 export default function FileOps({ profiles, onNotification, onOpenTasks }) {

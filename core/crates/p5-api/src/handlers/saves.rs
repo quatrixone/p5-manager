@@ -658,27 +658,10 @@ pub async fn transfer(state: Shared, Json(body): Json<Value>) -> Response {
             }
             From::Console { id, remote }
         }
-        (None, Some(folder)) => {
-            let Some(backups) = state.user_data_dir.clone().map(|dir| dir.join("saves")) else {
-                return said(Err((
-                    StatusCode::NOT_IMPLEMENTED,
-                    "This build keeps no backups to copy from".to_string(),
-                )));
-            };
-            let folder = std::path::PathBuf::from(folder);
-            let inside = folder
-                .canonicalize()
-                .ok()
-                .zip(backups.canonicalize().ok())
-                .is_some_and(|(folder, backups)| folder.starts_with(&backups) && folder.is_dir());
-            if !inside {
-                return said(Err((
-                    StatusCode::BAD_REQUEST,
-                    "pick a backup from the list".to_string(),
-                )));
-            }
-            From::Here(folder)
-        }
+        (None, Some(folder)) => match one_backup(&state, folder) {
+            Ok(folder) => From::Here(folder),
+            Err(e) => return said(Err(e)),
+        },
         (None, None) => {
             // The PS4's own save: its payload mounts it decrypted, and the
             // folder it mounts at is then the source.
@@ -1248,4 +1231,82 @@ async fn run_ps4_payload(
         StatusCode::GATEWAY_TIMEOUT,
         "the PS4 save payload did not answer in time".to_string(),
     ))
+}
+
+/// A backup folder, checked to be one of the ones this app made: both the
+/// transfer and the download take a path from the browser, and neither may
+/// read anything outside `<USER_DATA_DIR>/saves`.
+fn one_backup(state: &State, folder: &str) -> Result<std::path::PathBuf, (StatusCode, String)> {
+    let Some(root) = state.user_data_dir.clone().map(|dir| dir.join("saves")) else {
+        return Err((
+            StatusCode::NOT_IMPLEMENTED,
+            "This build keeps no backups".to_string(),
+        ));
+    };
+    let folder = std::path::PathBuf::from(folder);
+    folder
+        .canonicalize()
+        .ok()
+        .zip(root.canonicalize().ok())
+        .filter(|(folder, root)| folder.starts_with(root) && folder.is_dir())
+        .map(|(folder, _)| folder)
+        .ok_or((StatusCode::BAD_REQUEST, "pick a backup from the list".to_string()))
+}
+
+/// `GET /api/saves/backups/download?folder=` - one backup as a zip, for the
+/// browser to save. The names in it are relative to the backup's own folder,
+/// so unpacking it gives back the save as it was.
+pub async fn backup_download(state: Shared, Query(query): Query<HashMap<String, String>>) -> Response {
+    let folder = match one_backup(&state, query.get("folder").map(String::as_str).unwrap_or("")) {
+        Ok(folder) => folder,
+        Err(e) => return said(Err(e)),
+    };
+    let name = format!(
+        "{}.zip",
+        folder
+            .file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| "save".to_string())
+    );
+    let built = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default();
+        let mut todo = vec![folder.clone()];
+        while let Some(dir) = todo.pop() {
+            for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())?.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    todo.push(path);
+                    continue;
+                }
+                let inside = path
+                    .strip_prefix(&folder)
+                    .map_err(|e| e.to_string())?
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                zip.start_file(inside, options).map_err(|e| e.to_string())?;
+                zip.write_all(&std::fs::read(&path).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
+    })
+    .await;
+    use axum::response::IntoResponse;
+    match built {
+        Ok(Ok(bytes)) => (
+            [
+                (axum::http::header::CONTENT_TYPE, "application/zip"),
+                (
+                    axum::http::header::CONTENT_DISPOSITION,
+                    &format!("attachment; filename=\"{name}\""),
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Ok(Err(e)) => said(Err((StatusCode::INTERNAL_SERVER_ERROR, e))),
+        Err(e) => said(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+    }
 }

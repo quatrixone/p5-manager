@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api.js';
+import ProgressBar from './UI/ProgressBar';
 
 const API = '/saves';
 // Where Apollo Save Tool on a PS4 puts "export decrypted save files": on
@@ -8,6 +9,10 @@ const API = '/saves';
 const PS4_PLACES = ['/data/apollo/', '/mnt/usb0/PS4/APOLLO/', '/mnt/usb1/PS4/APOLLO/', '/data/fakeusb/PS4/APOLLO/', '/mnt/usb0/', '/mnt/usb1/'];
 
 const fmtTime = (iso) => (iso ? new Date(iso).toLocaleString() : '');
+const fmtBytes = (n) => (!n ? '' : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${Math.round(n / 1e6)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+// The zip of one backup folder, straight from the server - no blob dance.
+const zipUrl = (folder) => `/api${API}/backups/download?folder=${encodeURIComponent(folder)}`;
+const isActive = (s) => ['queued', 'running', 'starting', 'staging', 'pushing'].includes(s);
 
 function useJob(onDone) {
   const [job, setJob] = useState(null);
@@ -159,6 +164,13 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   // crossed with the decrypted saves Apollo has exported on the PS4.
   const [match, setMatch] = useState(null);
   const [matchBusy, setMatchBusy] = useState(false);
+  // The game itself, not only its save: the PS4's packages, where they may
+  // land on the PS5, and the jobs carrying them over.
+  const [pkgs, setPkgs] = useState({});
+  const [dests, setDests] = useState([]);
+  const [dest, setDest] = useState('');
+  const [gameJobs, setGameJobs] = useState([]);
+  const [filter, setFilter] = useState('');
 
   const notifyErr = (e) => onNotification?.(e.message, 'error');
   const refreshBackups = useCallback(async () => {
@@ -246,11 +258,20 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
     if (!ps4 || !ps5) return;
     setMatchBusy(true);
     try {
-      const [lib4, lib5, exp] = await Promise.all([
+      const [lib4, lib5, exp, packages] = await Promise.all([
         api.get(`/library/${ps4.ip_address}/ps4`),
         api.get(`/library/${ps5.ip_address}/overview`),
         api.get(`${API}/ps4/${srcPid}/saves`),
+        // The packages are what makes a game copyable; without FTP on the
+        // PS4 there simply are none, and the saves still list.
+        api.get(`/library/${ps4.ip_address}/ps4/packages`).catch(() => ({ packages: [] })),
       ]);
+      const sizes = {};
+      for (const p of packages.packages || []) sizes[String(p.title_id).toUpperCase()] = p;
+      setPkgs(sizes);
+      const places = (lib5.destinations || []).filter((d) => d.connected);
+      setDests(places);
+      setDest((now) => now || places[0]?.path || '');
       const id = (g) => String(g?.title_id || '').toUpperCase();
       const norm = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9]/g, '');
       const onPs5 = new Set((lib5.games || []).map(id));
@@ -282,12 +303,45 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
       rows.sort((a, b) => a.name.localeCompare(b.name));
       setMatch({
         both: rows.filter((r) => r.onPs5),
-        otherVersion: rows.filter((r) => r.ps5Other),
-        exportOnly: rows.filter((r) => !r.onPs5 && !r.ps5Other && r.save),
+        otherVersion: rows.filter((r) => !r.onPs5 && r.ps5Other),
+        ps4Only: rows.filter((r) => !r.onPs5 && !r.ps5Other),
       });
     } catch (e) { notifyErr(e); }
     setMatchBusy(false);
   }, [pid, srcPid, ps4s, ps5s]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Both consoles picked is enough to show the list; nothing here changes
+  // anything on either console.
+  useEffect(() => { if (pid && srcPid) loadMatch(); }, [pid, srcPid]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Carrying the game over is a job in the shared queue, so it survives
+  // leaving this screen - this only follows it while the screen is open.
+  const refreshGameJobs = useCallback(async () => {
+    try {
+      const q = await api.get('/convert/ps4-game/queue');
+      setGameJobs(q.items || []);
+    } catch (_) { /* no queue yet */ }
+  }, []);
+  useEffect(() => {
+    refreshGameJobs();
+    const t = setInterval(refreshGameJobs, 2000);
+    return () => clearInterval(t);
+  }, [refreshGameJobs]);
+
+  const copyGame = async (row) => {
+    const ps5 = ps5s.find((p) => String(p.id) === String(pid));
+    const ps4 = ps4s.find((p) => String(p.id) === String(srcPid));
+    if (!ps5 || !ps4 || !dest) return;
+    const size = (pkgs[row.title]?.app_bytes || 0) + (pkgs[row.title]?.patch_bytes || 0);
+    if (!confirm(`Copy ${row.name} (${fmtBytes(size) || 'unknown size'}) from the PS4 to ${dest} on the PS5?\n\nNothing on the PS4 is changed. The files go straight from one console to the other.`)) return;
+    try {
+      await api.post(`/library/${ps5.ip_address}/ps4-game`, {
+        from_ip: ps4.ip_address, title: row.title, folder: dest,
+      });
+      onNotification?.(`Carrying ${row.name} to the PS5 - follow it here or under Tasks`, 'success');
+      refreshGameJobs();
+    } catch (e) { notifyErr(e); }
+  };
 
   // The whole move, from one button: the PS4 save is mounted and copied off
   // decrypted by our payload, both sides are backed up, and the files go
@@ -339,51 +393,102 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
     document.getElementById('save-transfer')?.scrollIntoView({ behavior: 'smooth' });
   }, [initialPick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const matchRow = (r) => (
-    <div key={r.title} className="comp-card mt-xs">
-      <div className="comp-card-body p-sm flex items-center justify-between gap-sm flex-wrap">
-        <div className="flex items-center gap-sm" style={{ minWidth: 0, flex: '1 1 200px' }}>
-          {r.icon && <img src={r.icon} alt="" width={40} height={40} style={{ borderRadius: 6 }} onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
-          <div style={{ minWidth: 0 }}>
-            <div className="font-bold truncate" title={r.name}>{r.name}</div>
-            <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>
-              {r.title}{r.save ? ` · save: ${r.save.dir}` : ' · no save on the PS4'}
-              {r.save && titles.length > 0 && !titles.includes(r.ps5Other || r.title)
-                ? ' · the PS5 has no save of it yet - play it there once first'
-                : ''}
+  // What the list shows, filtered by the search box.
+  const groups = useMemo(() => {
+    if (!match) return [];
+    const needle = filter.trim().toLowerCase();
+    const keep = (rows) => rows.filter((r) => !needle
+      || r.name.toLowerCase().includes(needle) || r.title.toLowerCase().includes(needle));
+    return [
+      ['On both consoles', '', keep(match.both)],
+      ['On the PS5 as its own build', 'The PS5 runs these under a title id of its own.', keep(match.otherVersion)],
+      ['Only on the PS4', 'Carry the game itself over, then let it make a save on the PS5 and copy the save in.', keep(match.ps4Only)],
+    ].filter(([, , rows]) => rows.length > 0);
+  }, [match, filter]);
+
+  // A backup as the source of a copy into a PS5 save: the manual form below
+  // is where the destination is chosen.
+  const useBackup = (b) => {
+    setSrcKind('backup');
+    setSrcBackup(b.folder);
+    setDstTitle(b.title);
+    setDstDir(b.name.replace(/_\d{4}-\d{2}-\d{2}-.*$/, ''));
+    setDstNew(false);
+    document.getElementById('save-transfer')?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  // The backups this app has, newest first per game.
+  const backupsOf = (title) => backups.filter((b) => b.title === title);
+
+  const matchRow = (r) => {
+    const pkg = pkgs[r.title];
+    const carrying = gameJobs.find((j) => j.title === r.title && isActive(j.status));
+    const mine = backupsOf(r.title);
+    const canCarry = !!pkg?.app_bytes && !!dest;
+    return (
+      <div key={r.title} className="comp-card mt-xs">
+        <div className="comp-card-body p-sm">
+          <div className="flex items-center justify-between gap-sm flex-wrap">
+            <div className="flex items-center gap-sm" style={{ minWidth: 0, flex: '1 1 220px' }}>
+              {r.icon && <img src={r.icon} alt="" width={40} height={40} style={{ borderRadius: 6 }} onError={(e) => { e.currentTarget.style.display = 'none'; }} />}
+              <div style={{ minWidth: 0 }}>
+                <div className="font-bold truncate" title={r.name}>{r.name}</div>
+                <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>
+                  {r.title}
+                  {pkg?.app_bytes ? ` · game ${fmtBytes(pkg.app_bytes)}${pkg.patch_bytes ? ` + update ${fmtBytes(pkg.patch_bytes)}` : ''}` : ' · no package on the PS4 (disc game)'}
+                  {r.save ? ` · save ${r.save.dir}${r.save.modified ? ` (${fmtTime(r.save.modified)})` : ''}` : ' · no save on the PS4'}
+                  {mine.length ? ` · ${mine.length} backup${mine.length > 1 ? 's' : ''} here` : ''}
+                </div>
+                {r.onPs5 && <div className="text-xs" style={{ color: 'var(--green)' }}>Already on the PS5</div>}
+                {r.ps5Other && (
+                  <div className="text-xs text-muted">
+                    The PS5 has {r.ps5Other}, a build of its own - whether it reads a PS4 save is up to the game,
+                    and what it replaces is backed up first.
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        </div>
-        <div className="flex gap-xs flex-wrap items-center">
-          {r.ps5Other && (
-            <span className="text-xs text-muted" style={{ maxWidth: 280 }}>
-              The PS5 has {r.ps5Other}, a build of its own. Whether it reads a PS4 save is up to the game - worth a
-              try, and the save it replaces is backed up first.
-            </span>
-          )}
-          {r.save ? (
-            <>
-              {(r.onPs5 || r.ps5Other) && (
+            <div className="flex gap-xs flex-wrap items-center">
+              {!r.onPs5 && (
+                <button
+                  className="btn btn-sm btn-primary"
+                  onClick={() => copyGame(r)}
+                  disabled={!canCarry || !!carrying}
+                  title={pkg?.app_bytes
+                    ? (dest ? `Copy app.pkg${pkg.patch_bytes ? ' and patch.pkg' : ''} straight to the PS5` : 'Pick where it should land on the PS5')
+                    : 'Only a game installed from a package can be carried over - a disc game keeps none'}
+                >
+                  {carrying ? `🎮 ${carrying.progress ?? 0}%` : '🎮 Copy game to PS5'}
+                </button>
+              )}
+              {r.save && (r.onPs5 || r.ps5Other) && (
                 <button
                   className={`btn btn-sm ${r.ps5Other ? 'btn-secondary' : 'btn-primary'}`}
                   onClick={() => transferGame(r)}
                   disabled={job?.state === 'running' || !!busy}
                 >
-                  {r.ps5Other ? `→ Try it on ${r.ps5Other}` : '→ Transfer to PS5'}
+                  {r.ps5Other ? `💾 Save → ${r.ps5Other}` : '💾 Copy save to PS5'}
                 </button>
               )}
-              <button className="btn btn-sm btn-secondary" onClick={() => backupPs4(r.title)} disabled={job?.state === 'running'}
-                title="Copy every save this game has on the PS4 to this computer, decrypted">
-                ⬇ Back up this game
-              </button>
-            </>
-          ) : (
-            <span className="text-xs text-muted">No save for this game on the PS4</span>
-          )}
+              {r.save && (
+                <button className="btn btn-sm btn-secondary" onClick={() => backupPs4(r.title)} disabled={job?.state === 'running'}
+                  title="Copy every save this game has on the PS4 to this computer, decrypted">
+                  ⬇ Back up save
+                </button>
+              )}
+              {mine.length > 0 && (
+                <a className="btn btn-sm btn-secondary" href={zipUrl(mine[0].folder)} download
+                  title={`Download ${mine[0].name} as a zip`}>
+                  ⬇ Download save
+                </a>
+              )}
+            </div>
+          </div>
+          {carrying && <ProgressBar value={carrying.progress ?? 0} label={carrying.stage || 'copying'} />}
         </div>
       </div>
-    </div>
-  );
+    );
+  };
 
   const transfer = async () => {
     try {
@@ -416,59 +521,86 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
       <div className="comp-card mt-sm">
         <div className="comp-card-body">
           <div className="flex items-center justify-between gap-sm flex-wrap mb-sm">
-            <span className="font-bold">🎮 Games on both consoles</span>
+            <span className="font-bold">🎮 Games &amp; saves</span>
             <div className="flex gap-xs flex-wrap">
               <button className="btn btn-sm btn-secondary" onClick={() => backupPs4()} disabled={!srcPid || job?.state === 'running'}
                 title="Copy every save on the PS4 to this computer, decrypted">
                 ⬇ Back up all PS4 saves
               </button>
               <button className="btn btn-sm btn-secondary" onClick={loadMatch} disabled={matchBusy || !srcPid || !pid}>
-                {matchBusy ? 'Looking…' : match ? '↻ Refresh' : 'Show'}
+                {matchBusy ? 'Looking…' : '↻ Refresh'}
               </button>
             </div>
           </div>
-          <ol className="text-xs text-muted mb-sm save-transfer-steps">
-            <li>
-              <b>Let the PS5 make the save first.</b> Start the game there, play until it saves once - a new game
-              or the first autosave is enough - and close it. Only a save the console wrote itself carries the
-              account and the signature it checks; one made from nothing is refused.
-            </li>
-            <li>
-              <b>Then press Transfer here.</b> A payload mounts the PS4's save decrypted (nothing to start on
-              that console, its own copy is untouched), both sides are backed up to this computer, and the files
-              go into the PS5's save while its own sce_sys stays put.
-            </li>
-          </ol>
           <div className="text-xs text-muted mb-sm">
-            The PS4's list comes from its app.db, the PS5's from ShadowMountPlus, so both consoles have to be on.
+            Every game on the PS4, with its package, its save and the backups kept here. A game is carried over as
+            its own <code>app.pkg</code> (and update) straight from one console to the other - the PS5 plays it
+            through ShadowMountPlus, which scans the folder it lands in. A save is a separate copy, and the PS5 has
+            to have made one of its own first.
           </div>
           {ps4s.length === 0 && <div className="text-sm text-muted">No PS4 profile - add one under Settings → Profiles (console type PS4).</div>}
-          {ps4s.length > 1 && (
-            <select className="select mb-sm" value={srcPid} onChange={(e) => { setSrcPid(e.target.value); setMatch(null); }} style={{ width: '100%', minHeight: 40 }}>
-              {ps4s.map((p) => <option key={p.id} value={p.id}>{p.name} ({p.ip_address})</option>)}
+          <div className="flex gap-sm flex-wrap mb-sm">
+            {ps4s.length > 1 && (
+              <select className="select" value={srcPid} onChange={(e) => { setSrcPid(e.target.value); setMatch(null); }} style={{ flex: '1 1 160px', minHeight: 40 }}>
+                {ps4s.map((p) => <option key={p.id} value={p.id}>PS4: {p.name}</option>)}
+              </select>
+            )}
+            <input className="input" placeholder="Search games…" value={filter} onChange={(e) => setFilter(e.target.value)} style={{ flex: '2 1 200px', minHeight: 40 }} />
+            <select className="select" value={dest} onChange={(e) => setDest(e.target.value)} style={{ flex: '1 1 200px', minHeight: 40 }} title="Where a carried game lands on the PS5">
+              {dests.length === 0 && <option value="">No writable folder on the PS5 yet</option>}
+              {dests.map((d) => (
+                <option key={d.path} value={d.path}>
+                  → {d.path}{d.available_bytes ? ` (${fmtBytes(d.available_bytes)} free)` : ''}
+                </option>
+              ))}
             </select>
+          </div>
+          {gameJobs.filter((j) => isActive(j.status)).length > 0 && (
+            <div className="text-xs text-muted mb-sm">
+              {gameJobs.filter((j) => isActive(j.status)).length} game copy in progress - it keeps going if you leave this screen.
+            </div>
           )}
-          {match && match.both.length === 0 && <div className="text-sm text-muted">No game is installed on both consoles.</div>}
-          {match?.both.map(matchRow)}
-          {match && match.otherVersion.length > 0 && (
-            <>
-              <div className="font-bold mt-md">On both consoles, but not the same version</div>
-              <div className="text-xs text-muted">
-                The PS5 runs its own build of these under a different title id. A PS4 save may or may not be
-                readable by it - the transfer backs up what it replaces, so trying costs nothing but time.
-              </div>
-              {match.otherVersion.map(matchRow)}
-            </>
-          )}
-          {match && match.exportOnly.length > 0 && (
-            <>
-              <div className="font-bold mt-md">Saves of games the PS5 does not have</div>
-              <div className="text-xs text-muted">Nothing to transfer them into - you can still keep a decrypted copy here.</div>
-              {match.exportOnly.map(matchRow)}
-            </>
-          )}
+          {matchBusy && !match && <div className="text-sm text-muted">Reading both consoles…</div>}
+          {match && groups.length === 0 && <div className="text-sm text-muted">Nothing matches.</div>}
+          {groups.map(([label, hint, rows]) => (
+            <div key={label}>
+              <div className="font-bold mt-md">{label}</div>
+              {hint && <div className="text-xs text-muted">{hint}</div>}
+              {rows.map(matchRow)}
+            </div>
+          ))}
         </div>
       </div>
+
+      <div className="comp-card mt-sm">
+        <div className="comp-card-body">
+          <div className="flex items-center justify-between gap-sm flex-wrap mb-sm">
+            <span className="font-bold">🗄️ Backups on this computer ({backups.length})</span>
+            <button className="btn btn-sm btn-secondary" onClick={refreshBackups}>↻ Refresh</button>
+          </div>
+          {backups.length === 0
+            ? <div className="text-sm text-muted">None yet - “Back up save” above puts a decrypted copy here.</div>
+            : (
+              <div style={{ maxHeight: 320, overflowY: 'auto' }}>
+                {backups.map((b) => (
+                  <div key={b.folder} className="comp-card mt-xs">
+                    <div className="comp-card-body p-sm flex items-center justify-between gap-sm flex-wrap">
+                      <div style={{ minWidth: 0, flex: '1 1 200px' }}>
+                        <div className="font-bold" style={{ wordBreak: 'break-all' }}>{b.title} / {b.name}</div>
+                        <div className="text-xs text-muted">{fmtTime(b.modified)}</div>
+                      </div>
+                      <div className="flex gap-xs flex-wrap">
+                        <a className="btn btn-sm btn-secondary" href={zipUrl(b.folder)} download>⬇ Download zip</a>
+                        <button className="btn btn-sm btn-secondary" onClick={() => useBackup(b)}>Copy into a PS5 save…</button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+        </div>
+      </div>
+
       <div className="comp-card mt-sm">
         <div className="comp-card-body">
           <div className="font-bold mb-sm">💾 PS5 saves</div>
@@ -554,8 +686,8 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
       </div>
 
       <div className="comp-card mt-md" id="save-transfer">
-        <div className="comp-card-body">
-          <div className="font-bold mb-sm">➡️ PS4 save to PS5</div>
+        <details className="comp-card-body" open={srcKind === 'backup' && !!srcBackup}>
+          <summary className="font-bold mb-sm" style={{ cursor: 'pointer' }}>➡️ PS4 save to PS5, by hand</summary>
           <ol className="text-sm text-muted save-transfer-steps">
             <li><b>Export from PS4.</b> In Apollo Save Tool, choose “Export decrypted save files”.</li>
             <li><b>Choose the source.</b> Select the exported folder or a backup below.</li>
@@ -619,7 +751,7 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
             Copy into the PS5 save
           </button>
           <div className="text-xs text-muted mt-xs">The save's sce_sys folder is left as the PS5 made it.</div>
-        </div>
+        </details>
       </div>
     </div>
   );

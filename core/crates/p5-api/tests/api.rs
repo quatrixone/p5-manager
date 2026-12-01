@@ -2577,3 +2577,60 @@ async fn a_catalog_package_is_refused_before_anything_is_fetched() {
     let (status, _) = call(&core, "GET", "/api/store/jobs/catalog-99", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_backup_is_downloaded_as_a_zip_and_nothing_else_is() {
+    let dir = temp_dir("backup-zip");
+    let core = {
+        let state = State::new(Config {
+            user_data_dir: Some(dir.clone()),
+            ..Config::default()
+        })
+        .unwrap();
+        app(state)
+    };
+    let save = dir.join("saves").join("CUSA12345").join("SAVEDATA00");
+    std::fs::create_dir_all(save.join("sce_sys")).unwrap();
+    std::fs::write(save.join("data.bin"), b"the save").unwrap();
+    std::fs::write(save.join("sce_sys").join("param.sfo"), b"sfo").unwrap();
+
+    let url =
+        |folder: &std::path::Path| format!("/api/saves/backups/download?folder={}", folder.to_string_lossy());
+    let response = core
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(url(&save))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response
+            .headers()
+            .get("content-disposition")
+            .and_then(|value| value.to_str().ok()),
+        Some("attachment; filename=\"SAVEDATA00.zip\"")
+    );
+    let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    // The names a zip keeps are relative to the save's own folder, so
+    // unpacking one gives the save back as it was.
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("data.bin"), "the file is in it");
+    assert!(text.contains("sce_sys/param.sfo"), "so is the one in a subfolder");
+    assert!(
+        !text.contains(&*save.to_string_lossy()),
+        "and no path off this machine"
+    );
+
+    // Nothing outside the backups folder, however it is spelled.
+    for folder in [dir.clone(), dir.join("saves").join("..")] {
+        let (status, answer) = call(&core, "GET", &url(&folder), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{}", folder.display());
+        assert!(answer["error"].is_string());
+    }
+}
