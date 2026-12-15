@@ -359,7 +359,8 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
         }
     }
     // A move: the copy is safe on the other side, so the title goes off the
-    // source console the only supported way - RPI's own uninstall.
+    // source console the only supported way - its own uninstall, which is
+    // RPI on a PS4 and ShadowMount asking the console on a PS5.
     if request.get("uninstall_after").and_then(Value::as_bool) == Some(true) && !installed {
         say(format!(
             "{title} was left installed on {from_ip}: nothing installed it on {to_ip}, and a package file alone is not the game"
@@ -370,11 +371,29 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
                 job.stage = Some("uninstalling on the source console".into());
             }
         });
-        match crate::handlers::library::rpi_uninstall(state, &from_ip, &title).await {
-            Ok(_) => say(format!("{title} uninstalled on {from_ip}")),
+        let gone = if crate::handlers::library::is_ps4(state, &from_ip) {
+            crate::handlers::library::rpi_uninstall(state, &from_ip, &title)
+                .await
+                .map(|_| ())
+                .map_err(|e| format!("{e}. Make sure Remote Package Installer is running there"))
+        } else {
+            p5_console::shadowmount::call(
+                &state.http,
+                &from_ip,
+                crate::handlers::library::shadowmount_port(state),
+                "/games/uninstall",
+                json!({ "title_id": title }),
+                std::time::Duration::from_secs(60),
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        };
+        match gone {
+            Ok(()) => say(format!("{title} uninstalled on {from_ip}")),
             Err(e) => anyhow::bail!(
                 "copied to {into}, but {title} could not be uninstalled on {from_ip}: {e}. \
-                 Make sure Remote Package Installer is running there, then remove it on the console."
+                 Remove it on the console itself."
             ),
         }
     }
