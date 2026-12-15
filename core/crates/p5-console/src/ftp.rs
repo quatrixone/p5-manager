@@ -35,6 +35,13 @@ impl Default for Login {
     }
 }
 
+/// Nothing moves for this long only when the other side is gone. A console
+/// that falls asleep mid-transfer stops answering without closing anything,
+/// and a socket with no timeout then blocks for ever - which parks the one
+/// job worker behind it, and every queue with it. Generous, because a console
+/// writing a few gigabytes to a slow USB drive does go quiet for a while.
+const IDLE: Duration = Duration::from_secs(180);
+
 /// One connection, used and closed. The console drops idle sessions, so
 /// holding one open between requests buys nothing.
 fn connect(ip: &str, port: u16, login: &Login) -> Result<FtpStream> {
@@ -43,7 +50,22 @@ fn connect(ip: &str, port: u16, login: &Login) -> Result<FtpStream> {
             .parse()
             .map_err(|_| anyhow!("{ip} is not an address"))?,
         Duration::from_secs(10),
-    )?;
+    )?
+    // The data connection is the one a transfer hangs on, and suppaftp opens
+    // it itself: this is where its socket can be given the same limit.
+    .passive_stream_builder(|address| {
+        let socket = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(10))
+            .map_err(suppaftp::FtpError::ConnectionError)?;
+        socket
+            .set_read_timeout(Some(IDLE))
+            .map_err(suppaftp::FtpError::ConnectionError)?;
+        socket
+            .set_write_timeout(Some(IDLE))
+            .map_err(suppaftp::FtpError::ConnectionError)?;
+        Ok(socket)
+    });
+    stream.get_ref().set_read_timeout(Some(IDLE))?;
+    stream.get_ref().set_write_timeout(Some(IDLE))?;
     stream.login(&login.username, &login.password)?;
     Ok(stream)
 }

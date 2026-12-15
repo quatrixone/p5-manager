@@ -16,10 +16,11 @@ endif
 
 ELF := keepawake.elf
 
-# sceSystemServicePowerTick is resolved at runtime via sceKernelDlsym, as
-# pkg-install does, so the payload still loads on a firmware whose stub
-# linkage has drifted.
-CFLAGS := -O2 -Wl,-s
+# sceSystemServicePowerTick comes from the SDK's own stub. It is NOT resolved
+# at runtime the way pkg-install resolves its module: on FW 13.60
+# sceKernelLoadStartModule("libSceSystemService.sprx") never returns and takes
+# the payload with it, before it has opened its port.
+CFLAGS := -O2 -Wl,-s -lSceSystemService
 
 all: $(ELF)
 

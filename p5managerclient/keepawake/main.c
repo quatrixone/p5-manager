@@ -42,16 +42,12 @@
 #define TICK_SECONDS 5
 #define MAX_MINUTES 10080 /* a week, as long as the app ever asks for */
 
-/* libkernel.sprx is already linked by the SDK runtime. */
-extern int sceKernelLoadStartModule(const char *path, size_t argc,
-                                    const void *argv, unsigned int flags,
-                                    void *unk1, int *result);
-extern void *sceKernelDlsym(int handle, const char *name);
-
-/* Resolved at runtime rather than linked, as pkg-install does: stub linkage
- * drifts between firmwares, a missing symbol here must not stop the payload
- * from loading. */
-static int (*power_tick)(void);
+/* Linked through the SDK's own stub (-lSceSystemService), not resolved at
+ * runtime: sceKernelLoadStartModule("libSceSystemService.sprx") never returns
+ * on this firmware - it took the payload down before it reached its port, and
+ * the app then only saw a refused connection. Measured on FW 13.60: the
+ * linked call answers 0x0. */
+extern int sceSystemServicePowerTick(void);
 
 static time_t now_seconds(void) {
     struct timespec ts;
@@ -59,15 +55,12 @@ static time_t now_seconds(void) {
     return ts.tv_sec;
 }
 
-static bool resolve_power_tick(void) {
-    int handle = sceKernelLoadStartModule("libSceSystemService.sprx", 0, NULL, 0, NULL, NULL);
-    if (handle < 0) {
-        printf("[keepawake] error: libSceSystemService.sprx would not load (0x%x)\n", handle);
-        return false;
-    }
-    power_tick = sceKernelDlsym(handle, "sceSystemServicePowerTick");
-    if (!power_tick) {
-        printf("[keepawake] error: sceSystemServicePowerTick is not in this firmware\n");
+/* The first tick is also the test: a firmware that refuses it says so here,
+ * on a port that is already open, rather than by not being there at all. */
+static bool first_tick_works(void) {
+    int result = sceSystemServicePowerTick();
+    if (result != 0) {
+        printf("[keepawake] error: sceSystemServicePowerTick answered 0x%x\n", result);
         return false;
     }
     return true;
@@ -76,8 +69,11 @@ static bool resolve_power_tick(void) {
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);
     printf("[keepawake] P5 Manager keep-awake payload\n");
-    if (!resolve_power_tick()) return 1;
 
+    /* The port is opened before the symbol is looked up, so a payload that
+     * cannot tick still answers and says so. Giving up before the port meant
+     * the app only ever saw "connection refused" and could not tell a missing
+     * payload from a broken one. */
     int server = socket(AF_INET, SOCK_STREAM, 0);
     if (server < 0) {
         printf("[keepawake] error: no socket (%s)\n", strerror(errno));
@@ -96,9 +92,15 @@ int main(void) {
         return 0;
     }
     listen(server, 4);
-    printf("[keepawake] ready on port %d, ticking every %ds\n", PORT, TICK_SECONDS);
 
-    bool on = true;            /* sent = wanted: it holds until told otherwise */
+    const bool can_tick = first_tick_works();
+    if (can_tick) {
+        printf("[keepawake] ready on port %d, ticking every %ds\n", PORT, TICK_SECONDS);
+    } else {
+        printf("[keepawake] listening on port %d, but there is nothing to tick with\n", PORT);
+    }
+
+    bool on = can_tick;        /* sent = wanted: it holds until told otherwise */
     time_t until = 0;          /* 0 = no time limit */
     uint64_t ticks = 0;
     time_t last_tick = 0;
@@ -112,7 +114,7 @@ int main(void) {
             printf("[keepawake] the time was up - the console may rest again\n");
         }
         if (on && now - last_tick >= TICK_SECONDS) {
-            power_tick();
+            sceSystemServicePowerTick();
             last_tick = now;
             ticks++;
         }
@@ -135,8 +137,8 @@ int main(void) {
             long minutes = line[2] == ' ' ? strtol(line + 3, NULL, 10) : 0;
             if (minutes < 0) minutes = 0;
             if (minutes > MAX_MINUTES) minutes = MAX_MINUTES;
-            on = true;
-            until = minutes ? now_seconds() + minutes * 60 : 0;
+            on = can_tick;
+            until = minutes && can_tick ? now_seconds() + minutes * 60 : 0;
             last_tick = 0; /* hold it from this second, not from the last tick */
         } else if (!strcmp(line, "off")) {
             on = false;
@@ -149,6 +151,13 @@ int main(void) {
             continue;
         } else if (strcmp(line, "status")) {
             snprintf(answer, sizeof(answer), "err what?\n");
+            send(client, answer, strlen(answer), 0);
+            close(client);
+            continue;
+        }
+        if (!can_tick) {
+            snprintf(answer, sizeof(answer),
+                     "err sceSystemServicePowerTick is not reachable on this firmware\n");
             send(client, answer, strlen(answer), 0);
             close(client);
             continue;

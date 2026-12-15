@@ -42,7 +42,9 @@ fn wanted(state: &State) -> String {
         .unwrap_or_else(|| "working".to_string())
 }
 
-/// One line to the payload, and its answer.
+/// One line to the payload, and its answer. An answer that does not begin
+/// with `ok` is the payload refusing, not a hold: it listens even when it
+/// could not reach the console's own power tick, so that it can say why.
 fn say(ip: &str, line: &str) -> std::io::Result<String> {
     let address = format!("{ip}:{PORT}");
     let target = address
@@ -53,7 +55,15 @@ fn say(ip: &str, line: &str) -> std::io::Result<String> {
     stream.write_all(format!("{line}\n").as_bytes())?;
     let mut answer = String::new();
     stream.take(128).read_to_string(&mut answer)?;
-    Ok(answer.trim().to_string())
+    let answer = answer.trim().to_string();
+    if !answer.starts_with("ok") {
+        return Err(std::io::Error::other(if answer.is_empty() {
+            "the keep-awake payload said nothing".to_string()
+        } else {
+            answer
+        }));
+    }
+    Ok(answer)
 }
 
 /// A hold on one or more consoles, for as long as the job runs. Dropping it
@@ -193,15 +203,20 @@ async fn held(state: &Arc<State>, ip: &str, minutes: u64) -> Result<bool, String
     if spoke.is_ok() {
         return Ok(true);
     }
-    // Not there yet: send it, then ask again.
-    send_payload(state, ip, "keepawake.elf", p5_console::probe::ELF_LOADER_PORT).await?;
+    // Not there yet: send it, then ask again. What the loader printed is
+    // kept, because a payload that gave up before its port says why there and
+    // nowhere else - the retry below only ever sees "connection refused".
+    let said = send_payload(state, ip, "keepawake.elf", p5_console::probe::ELF_LOADER_PORT).await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let asking = ip.to_string();
     tokio::task::spawn_blocking(move || say(&asking, &format!("on {minutes}")))
         .await
         .map_err(|e| e.to_string())?
         .map(|_| true)
-        .map_err(|e| e.to_string())
+        .map_err(|e| match said.trim() {
+            "" => e.to_string(),
+            said => format!("{e} - the payload said: {said}"),
+        })
 }
 
 /// A PS4 reads its orders from a file: the minutes to hold for, written
@@ -238,15 +253,16 @@ async fn send_payload_ps4(state: &Arc<State>, ip: &str, filename: &str) -> Resul
     let mut last = String::new();
     for port in p5_domain::ps4_save::BINLOADER_PORTS {
         match send_payload(state, ip, filename, *port).await {
-            Ok(()) => return Ok(()),
+            Ok(_) => return Ok(()),
             Err(e) => last = e,
         }
     }
     Err(last)
 }
 
-/// The payload out of the library, by the name the app ships it under.
-async fn send_payload(state: &Arc<State>, ip: &str, filename: &str, port: u16) -> Result<(), String> {
+/// The payload out of the library, by the name the app ships it under, and
+/// whatever the loader printed while it started.
+async fn send_payload(state: &Arc<State>, ip: &str, filename: &str, port: u16) -> Result<String, String> {
     let path = state
         .db
         .payloads()
@@ -264,8 +280,7 @@ async fn send_payload(state: &Arc<State>, ip: &str, filename: &str, port: u16) -
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

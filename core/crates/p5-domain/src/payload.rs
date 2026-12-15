@@ -102,7 +102,10 @@ pub const VENDORED: &[Vendored] = &[
         filename: "keepawake.elf",
         dir: "keepawake",
         console_type: "ps5",
-        version: Some("1"),
+        // 2: calls sceSystemServicePowerTick through the SDK's stub. v1 tried
+        // to load the module at runtime and never came back, so it never
+        // opened its port - an installation that has v1 needs this copy.
+        version: Some("2"),
     },
     Vendored {
         filename: "keepawake-ps4.bin",
