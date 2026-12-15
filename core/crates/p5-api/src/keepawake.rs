@@ -70,6 +70,23 @@ pub struct Hold {
 static HOLDS: std::sync::Mutex<Option<std::collections::HashMap<String, usize>>> =
     std::sync::Mutex::new(None);
 
+/// Which consoles this app has actually asked to stay awake. The library
+/// screen polls the console's storage job even when nothing runs, and a
+/// console nobody is holding must not be sent an "off" every few seconds.
+static HELD: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+
+fn mark_held(ip: &str) {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.get_or_insert_with(std::collections::HashSet::new)
+        .insert(ip.to_string());
+}
+
+/// True once, for the one release that follows a hold.
+fn take_held(ip: &str) -> bool {
+    let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_mut().is_some_and(|held| held.remove(ip))
+}
+
 fn counted(ip: &str, by: i32) -> usize {
     let mut held = HOLDS.lock().unwrap_or_else(|e| e.into_inner());
     let held = held.get_or_insert_with(std::collections::HashMap::new);
@@ -111,12 +128,19 @@ pub async fn hold_all(state: &Arc<State>, ips: &[&str]) -> Hold {
 /// Hold this console awake. Called when work on it starts; safe to call
 /// again while a hold is already on.
 pub async fn hold(state: &Arc<State>, ip: &str) {
+    hold_for(state, ip, MINUTES).await;
+}
+
+/// The same, with a limit of its own, for work that nothing will release:
+/// the console's own storage job is started and then only watched.
+pub async fn hold_for(state: &Arc<State>, ip: &str, minutes: u64) {
     if wanted(state) == "off" {
         return;
     }
+    mark_held(ip);
     let (state, ip) = (state.clone(), ip.to_string());
     tokio::spawn(async move {
-        match held(&state, &ip).await {
+        match held(&state, &ip, minutes).await {
             Ok(true) => state.log("info", format!("Keeping {ip} awake")),
             Ok(false) => {}
             Err(e) => state.log("warn", format!("{ip} could not be kept awake: {e}")),
@@ -128,6 +152,10 @@ pub async fn hold(state: &Arc<State>, ip: &str) {
 /// that outlives the work.
 pub async fn release(state: &Arc<State>, ip: &str) {
     if wanted(state) != "working" {
+        return;
+    }
+    // Another job still wants this console, or nothing ever held it.
+    if counted(ip, 0) > 0 || !take_held(ip) {
         return;
     }
     let (state, ip) = (state.clone(), ip.to_string());
@@ -154,12 +182,12 @@ pub async fn release(state: &Arc<State>, ip: &str) {
 
 /// The hold itself: talk to a payload that is already there, and send it
 /// first when it is not. Answers whether the console is now held.
-async fn held(state: &Arc<State>, ip: &str) -> Result<bool, String> {
+async fn held(state: &Arc<State>, ip: &str, minutes: u64) -> Result<bool, String> {
     if crate::handlers::library::is_ps4(state, ip) {
-        return hold_ps4(state, ip).await;
+        return hold_ps4(state, ip, minutes).await;
     }
     let asking = ip.to_string();
-    let spoke = tokio::task::spawn_blocking(move || say(&asking, &format!("on {MINUTES}")))
+    let spoke = tokio::task::spawn_blocking(move || say(&asking, &format!("on {minutes}")))
         .await
         .map_err(|e| e.to_string())?;
     if spoke.is_ok() {
@@ -169,7 +197,7 @@ async fn held(state: &Arc<State>, ip: &str) -> Result<bool, String> {
     send_payload(state, ip, "keepawake.elf", p5_console::probe::ELF_LOADER_PORT).await?;
     tokio::time::sleep(Duration::from_secs(2)).await;
     let asking = ip.to_string();
-    tokio::task::spawn_blocking(move || say(&asking, &format!("on {MINUTES}")))
+    tokio::task::spawn_blocking(move || say(&asking, &format!("on {minutes}")))
         .await
         .map_err(|e| e.to_string())?
         .map(|_| true)
@@ -178,7 +206,7 @@ async fn held(state: &Arc<State>, ip: &str) -> Result<bool, String> {
 
 /// A PS4 reads its orders from a file: the minutes to hold for, written
 /// before the payload is sent so it is there when the payload looks.
-async fn hold_ps4(state: &Arc<State>, ip: &str) -> Result<bool, String> {
+async fn hold_ps4(state: &Arc<State>, ip: &str, minutes: u64) -> Result<bool, String> {
     let (port, login) = crate::handlers::files::connection(state, ip);
     let (write_ip, write_login) = (ip.to_string(), login.clone());
     let already = tokio::task::spawn_blocking(move || {
@@ -187,7 +215,7 @@ async fn hold_ps4(state: &Arc<State>, ip: &str) -> Result<bool, String> {
             &write_ip,
             port,
             &write_login,
-            MINUTES.to_string().as_bytes(),
+            minutes.to_string().as_bytes(),
             "/data",
             ".p5m-keepawake",
         )
@@ -238,4 +266,32 @@ async fn send_payload(state: &Arc<State>, ip: &str, filename: &str, port: u16) -
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_console_is_let_go_of_once_the_last_job_is_done() {
+        let ip = "203.0.113.9"; // a test address, not a console on anyone's LAN
+        assert_eq!(counted(ip, 1), 1);
+        mark_held(ip);
+        // A second job on the same console: the first to finish must not
+        // let it fall asleep under the other.
+        assert_eq!(counted(ip, 1), 2);
+        assert_eq!(counted(ip, -1), 1);
+        assert_eq!(counted(ip, 0), 1);
+        assert_eq!(counted(ip, -1), 0);
+        // And the release that follows happens exactly once.
+        assert!(take_held(ip));
+        assert!(!take_held(ip));
+    }
+
+    #[test]
+    fn a_console_nobody_held_is_not_sent_anything() {
+        assert!(!take_held("203.0.113.10"));
+        // Counting down an unknown console stays at zero rather than wrapping.
+        assert_eq!(counted("203.0.113.10", -1), 0);
+    }
 }

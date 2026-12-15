@@ -374,7 +374,14 @@ pub async fn job(state: Shared, Path(ip): Path<String>) -> Response {
     )
     .await
     {
-        Ok(answer) => ok(answer),
+        Ok(answer) => {
+            // The screen polls this while the job runs, so this is where the
+            // console is let go of again - as soon as it is no longer busy.
+            if answer.get("active") != Some(&json!(true)) {
+                crate::keepawake::release(&state, &ip).await;
+            }
+            ok(answer)
+        }
         Err(e) => refused(e),
     }
 }
@@ -442,6 +449,12 @@ pub async fn operation(
     }
     if !rules::OPERATIONS.contains(&op.as_str()) {
         return fail(StatusCode::BAD_REQUEST, "Unknown operation");
+    }
+    // move/copy/unpack is a game's worth of copying, done by the console
+    // itself: hold it awake for it. Nothing here waits for the job, so the
+    // hold carries its own limit and `job` below lifts it when it is over.
+    if matches!(op.as_str(), "move" | "copy" | "unpack") {
+        crate::keepawake::hold_for(&state, &ip, 120).await;
     }
     let body = body.map(|Json(body)| body).unwrap_or(Value::Null);
     let mut payload = json!({ "title_id": title_id });

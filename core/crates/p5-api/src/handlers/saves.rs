@@ -740,6 +740,7 @@ pub async fn transfer(state: Shared, Json(body): Json<Value>) -> Response {
 
     // One job around the work itself (not the checks above, which answer at
     // once): a save copy takes minutes, and Tasks is where it is watched.
+    let _awake = crate::keepawake::hold_all(&state, &[&ip]).await;
     let job = state.jobs.add_running(
         "save",
         &format!("{title} save into {ip}"),

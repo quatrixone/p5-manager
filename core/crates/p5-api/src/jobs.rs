@@ -649,6 +649,7 @@ async fn upload(state: &Arc<State>, id: &str, request: &Value) -> anyhow::Result
             .to_string()
     };
     let (ip, dest, name) = (field("ip"), field("dest_path"), field("file_name"));
+    let _awake = crate::keepawake::hold_all(state, &[&ip]).await;
     let (port, login) = crate::handlers::files::connection(state, &ip);
     let say = |line: String| {
         state.jobs.with(|queue| {
@@ -1191,6 +1192,7 @@ async fn convert(state: &Arc<State>, id: &str, request: &Value) -> anyhow::Resul
     }
     let on_console = request.get("ip").and_then(Value::as_str).map(str::to_string);
     if let Some(ip) = on_console {
+        let _awake = crate::keepawake::hold_all(state, &[&ip]).await;
         return convert_on_console(state, id, &ip, request).await;
     }
     // The program runs on this machine, so a title that is on a console is
