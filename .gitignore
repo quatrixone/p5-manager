@@ -1,5 +1,7 @@
 node_modules/
 data/
+# ...except this one, which is source the crate embeds, not runtime data.
+!core/crates/p5-domain/data/
 dist/
 core/target/
 *.db
