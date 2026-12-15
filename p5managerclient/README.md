@@ -87,3 +87,28 @@ PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk make -C p5managerclient/offact
 
 The Makefiles only auto-detect the in-tree SDK when
 `PS5_PAYLOAD_SDK` is *unset*.
+
+## keepawake
+
+`keepawake/` (PS5, MIT) and `keepawake-ps4/` (PS4, MIT) keep a console out of
+rest mode while P5 Manager works on it, by calling the console's own
+`sceSystemServicePowerTick()` every few seconds - the same thing a running
+game does. No kernel patch, nothing to undo; stop them and the console's own
+timer is back.
+
+- PS5: sent to the ELF loader (9021), then driven over TCP **9031** with one
+  line in, one line out (`status`, `on`, `on <minutes>`, `off`, `quit`). The
+  port is also the single-instance guard and how the app knows it is running.
+- PS4: sent to GoldHEN's BinLoader, and driven by `/data/.p5m-keepawake` over
+  FTP, because BinLoader closes its socket without a word - the same way the
+  other PS4 payloads here are driven. While the file is there the console is
+  held; delete it and the payload exits.
+
+Neither helps in the first minutes after a network Wake: a console woken that
+way goes back to rest by itself when no Remote Play session arrives, and only
+the console's own activity ends that state.
+
+The idea (power tick in a loop) is the one [mortyzip/KeepAwake][ka] uses; the
+code here is our own.
+
+[ka]: https://github.com/mortyzip/KeepAwake

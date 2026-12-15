@@ -99,6 +99,18 @@ pub const VENDORED: &[Vendored] = &[
         version: None,
     },
     Vendored {
+        filename: "keepawake.elf",
+        dir: "keepawake",
+        console_type: "ps5",
+        version: Some("1"),
+    },
+    Vendored {
+        filename: "keepawake-ps4.bin",
+        dir: "keepawake-ps4",
+        console_type: "ps4",
+        version: Some("1"),
+    },
+    Vendored {
         filename: "ps5-dump-forge.elf",
         dir: "forge",
         console_type: "ps5",

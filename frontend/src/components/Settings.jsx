@@ -46,6 +46,9 @@ function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete,
   // every conversion picks the same target. Empty IP = fall back to the
   // current default profile at submit time (legacy behaviour).
   const [uploadTargetIp, setUploadTargetIp] = useState('');
+  // off | working (default) | always - how hard the app stops a console
+  // from putting itself into rest mode.
+  const [keepAwake, setKeepAwake] = useState('working');
   const [uploadTargetPath, setUploadTargetPath] = useState('/data/homebrew');
   const [fullscreenTransparency, setFullscreenTransparency] = useState(readFullscreenTransparencySetting);
   const [loading, setLoading] = useState(false);
@@ -60,6 +63,7 @@ function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete,
         if (data.default_subnet) setDefaultSubnet(data.default_subnet);
         if (data.upload_target_ip !== undefined) setUploadTargetIp(data.upload_target_ip || '');
         if (data.upload_target_path) setUploadTargetPath(data.upload_target_path);
+        if (data.keep_awake) setKeepAwake(data.keep_awake);
       }
     })();
   }, []);
@@ -84,6 +88,11 @@ function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete,
     ['upload_target_ip', uploadTargetIp],
     ['upload_target_path', uploadTargetPath],
   ], 'Upload target saved!');
+
+  const saveKeepAwake = (value) => {
+    setKeepAwake(value);
+    saveSettingsKeys([['keep_awake', value]], 'Rest mode setting saved!');
+  };
 
   const updateFullscreenTransparency = (event) => {
     const value = Number(event.target.value);
@@ -514,6 +523,40 @@ function Settings({ profiles, onProfileCreate, onProfileUpdate, onProfileDelete,
           <button className="btn btn-primary" onClick={saveUploadTarget} disabled={loading}>
             {loading ? '⏳ Saving...' : '💾 Save'}
           </button>
+        </div>
+      </div>
+
+      <div className="comp-card">
+        <div className="comp-card-body">
+          <div className="font-bold mb-sm">Rest mode while the app works</div>
+          <div className="text-xs text-muted mb-md">
+            A console with nothing to do puts itself into rest mode on its own timer, which is how a
+            long copy, a conversion or an install gets cut off halfway. P5 Manager can hold it open
+            with its own payload (<code>keepawake</code>), which does what a running game does -
+            it resets the console's idle timer, and changes nothing else. The payload is sent when
+            it is needed and needs the jailbreak to be up; a console that does not answer is left
+            alone. It does not help in the first minutes after a Wake: a console woken over the
+            network goes back to rest by itself when no Remote Play session arrives.
+          </div>
+          <div className="mb-md">
+            <label className="text-sm text-muted mb-sm" style={{ display: 'block' }}>Keep the console awake</label>
+            <select
+              className="select"
+              value={keepAwake}
+              onChange={e => saveKeepAwake(e.target.value)}
+              disabled={loading}
+              style={{ maxWidth: 420 }}
+            >
+              <option value="working">While the app is working on it (recommended)</option>
+              <option value="always">Always, once the app has touched it</option>
+              <option value="off">Never - leave the console's own timer alone</option>
+            </select>
+            <div className="text-xs text-muted mt-sm">
+              A hold lasts at most 4 hours, so work that dies without saying so cannot leave a
+              console awake for ever. With <strong>Always</strong> the hold is not lifted when the
+              job ends; it still expires, and sending the payload again renews it.
+            </div>
+          </div>
         </div>
       </div>
 

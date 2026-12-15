@@ -2457,7 +2457,10 @@ async fn the_apps_own_payloads_are_put_in_the_library() {
     // shipped the answer names them instead of failing.
     let counted = |key: &str| summary[key].as_array().map_or(0, Vec::len);
     let added = counted("added");
-    assert_eq!(added + counted("failed") + counted("skipped"), 8);
+    assert_eq!(
+        added + counted("failed") + counted("skipped"),
+        p5_domain::payload::VENDORED.len()
+    );
     if added > 0 {
         let (_, list) = call(&core, "GET", "/api/payloads", None).await;
         assert_eq!(list.as_array().map_or(0, Vec::len), added);

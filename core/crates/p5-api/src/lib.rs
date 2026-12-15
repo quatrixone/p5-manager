@@ -12,6 +12,7 @@ pub mod exfat;
 pub mod extract;
 pub mod handlers;
 pub mod jobs;
+pub mod keepawake;
 pub mod mjpeg;
 pub mod news;
 pub mod remoteplay;

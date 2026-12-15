@@ -85,10 +85,12 @@ COPY p5managerclient/rp-get-pin/rp-get-pin.elf \
      p5managerclient/offact/offact.elf \
      p5managerclient/pkg-install/pkg-install.elf \
      p5managerclient/save-mounter/save-mounter.elf \
+     p5managerclient/keepawake/keepawake.elf \
      p5managerclient/forge/ps5-dump-forge.elf ./vendored/
 COPY p5managerclient/rp-get-pin-ps4/rp-get-pin-ps4.bin \
      p5managerclient/offact-ps4/offact-ps4.bin \
-     p5managerclient/save-mounter-ps4/save-mounter-ps4.bin ./vendored/
+     p5managerclient/save-mounter-ps4/save-mounter-ps4.bin \
+     p5managerclient/keepawake-ps4/keepawake-ps4.bin ./vendored/
 
 RUN mkdir -p /app/data /data/payloads && chown -R 1000:1000 /app /data
 

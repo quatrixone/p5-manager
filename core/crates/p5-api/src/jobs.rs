@@ -174,6 +174,9 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
             .to_string()
     };
     let (from_ip, to_ip, title, folder) = (field("from_ip"), field("ip"), field("title"), field("folder"));
+    // Neither console may fall asleep in the middle of this: the hold ends
+    // when the job does, however it ends.
+    let _awake = crate::keepawake::hold_all(state, &[&from_ip, &to_ip]).await;
     let into = format!("{}/{title}", folder.trim_end_matches('/'));
     let (from_port, from_login) = crate::handlers::files::connection(state, &from_ip);
     let (to_port, to_login) = crate::handlers::files::connection(state, &to_ip);
@@ -392,6 +395,7 @@ async fn install(state: &Arc<State>, id: &str, request: &Value) -> anyhow::Resul
             .to_string()
     };
     let (ip, name) = (field("ip"), field("pkg_name"));
+    let _awake = crate::keepawake::hold_all(state, &[&ip]).await;
     let settings = crate::handlers::queue::install_settings(state);
     let payload = crate::handlers::queue::installer_payload(state).map_err(|e| anyhow::anyhow!(e))?;
     let payload_path = payload
