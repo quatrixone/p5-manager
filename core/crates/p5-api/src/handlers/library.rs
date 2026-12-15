@@ -920,6 +920,9 @@ pub async fn ps4_game(state: Shared, Path(ip): Path<String>, Json(body): Json<Va
         "folder": folder,
         "scan_path": folder,
         "uninstall_after": uninstall_after,
+        // "and install": the destination installs the package it is handed,
+        // instead of the copy only being registered with ShadowMount.
+        "install": body.get("install").and_then(Value::as_bool).unwrap_or(false),
     });
     let id = state.jobs.add("ps4-game", &title, request);
     state.log(

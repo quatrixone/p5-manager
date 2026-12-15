@@ -45,6 +45,8 @@ export default function Library({ profiles = [], onNotification }) {
   const [picker, setPicker] = useState(null); // { game, op } - destination dialog
   const [dest, setDest] = useState('');
   const [destIp, setDestIp] = useState(''); // PS4 copy/move: the console the package goes to
+  const [destInstall, setDestInstall] = useState(true); // let the destination install what it is handed
+  const [carrySave, setCarrySave] = useState(false);
   const [customDest, setCustomDest] = useState('');
   const [deleteSource, setDeleteSource] = useState(false);
   const [deleting, setDeleting] = useState(null); // game pending delete confirmation
@@ -301,16 +303,26 @@ export default function Library({ profiles = [], onNotification }) {
     setDestIp(to);
     setDest('__custom__');
     setCustomDest(to === ip ? '/mnt/usb0' : '/data/homebrew');
+    setDestInstall(to !== ip);
+    setCarrySave(false);
     setPicker({ game: g, op, ps4: true });
   };
   const startPs4Transfer = async () => {
     const { game: g, op } = picker;
     setBusy(true);
     try {
+      const install = destInstall && destIp !== ip;
       await api.post(`/library/${destIp}/ps4-game`, {
         from_ip: ip, title: g.title_id, folder: destPath, uninstall_after: op === 'move',
+        install,
       });
-      onNotification?.(`${OP_LABEL[op]} started: ${g.title_name || g.title_id} → ${destIp}:${destPath}/${g.title_id} - follow it under Tasks`, 'success');
+      onNotification?.(`${OP_LABEL[op]}${install ? ' and install' : ''} started: ${g.title_name || g.title_id} → ${destIp}:${destPath}/${g.title_id} - follow it under Tasks`, 'success');
+      // The save cannot ride along: the PS5 only takes one into a save the
+      // game made there itself. Keeping it here is what can be done now.
+      if (carrySave && selectedProfile) {
+        await api.post(`/saves/ps4/${selectedProfile.id}/backup-all`, { title: g.title_id });
+        onNotification?.(`The PS4 save of ${g.title_name || g.title_id} is being backed up here - put it into the PS5 under Games & saves once the game has saved there`, 'info');
+      }
       setPicker(null);
       setSelected(null);
     } catch (e) { onNotification?.(e.message, 'error'); }
@@ -687,9 +699,21 @@ export default function Library({ profiles = [], onNotification }) {
             </select>
             <PathField value={customDest} onChange={v => { setDest('__custom__'); setCustomDest(v); }}
               placeholder="/data/homebrew" source={{ kind: 'ps5', ip: destIp }} fallbackPath="/" />
+            {destIp !== ip && (
+              <label className="flex items-center gap-xs text-sm" title="The console installs the package once it has it, so it shows up in its own library and plays from that drive.">
+                <input type="checkbox" checked={destInstall} onChange={e => setDestInstall(e.target.checked)} />
+                Install it on the destination afterwards
+              </label>
+            )}
+            <label className="flex items-center gap-xs text-sm" title="The PS4's save for this game is backed up onto this computer, ready to be copied into the PS5's save once the game has made one there.">
+              <input type="checkbox" checked={carrySave} onChange={e => setCarrySave(e.target.checked)} />
+              Take the save too
+            </label>
             <div className="text-xs text-muted">
               {destIp && destIp !== ip
-                ? 'On a PS5 the folder is added to ShadowMount, which then plays the game from there.'
+                ? (destInstall
+                  ? 'The PS5 installs it, so it plays as its own title - a move only uninstalls it here once that has worked.'
+                  : 'The folder is added to ShadowMount, which then plays the game from there.')
                 : 'A PS4 plays only what it has installed: the copy is a package file, so reinstall it from there (or from this app) when you want to play it from that drive.'}
             </div>
           </div>

@@ -154,6 +154,9 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
     // comes down one connection goes up the other.
     let mut copied = 0_u64;
     let mut files = 0_u64;
+    let mut landed: Vec<String> = Vec::new();
+    let want_install = request.get("install").and_then(Value::as_bool) == Some(true);
+    let to_is_ps4 = crate::handlers::library::is_ps4(state, &to_ip);
     for (what, source, name) in [
         ("Game", format!("/user/app/{title}/app.pkg"), "app.pkg"),
         ("Update", format!("/user/patch/{title}/patch.pkg"), "patch.pkg"),
@@ -210,15 +213,20 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
         .await??;
         copied += bytes;
         files += 1;
+        landed.push(name.to_string());
         say(format!("{what}: {:.2} GB copied", bytes as f64 / 1e9));
     }
 
     // A PS4 has no ShadowMount: there the package is only copied, and the
     // console still plays the title it has installed.
-    if crate::handlers::library::is_ps4(state, &to_ip) {
+    if to_is_ps4 {
         say(format!(
             "Copied to {into} - a PS4 has no ShadowMount, so nothing was registered there"
         ));
+    } else if want_install {
+        // An installed title is registered by the console itself, so there is
+        // nothing for ShadowMount to scan.
+        say("Installing it on the console, so ShadowMount is not involved".into());
     } else {
         // ShadowMount plays what it finds in the folders it scans, so the game is
         // only listed once its folder is one of them. Its settings go back whole
@@ -276,9 +284,49 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
         "{files} file(s), {:.2} GB, in {into}",
         copied as f64 / 1e9
     ));
+    // "and install": the console installs the package it was just handed, so
+    // the title is its own - playable from that drive, and visible in the
+    // console's library rather than only in ShadowMount's.
+    let mut installed = true;
+    if want_install {
+        if to_is_ps4 {
+            // RPI installs from a URL, not from a path on the PS4 itself.
+            installed = false;
+            say(format!(
+                "{to_ip} is a PS4: install {into}/app.pkg there with Remote Package Installer"
+            ));
+        } else {
+            for name in &landed {
+                state.jobs.with(|queue| {
+                    if let Some(job) = queue.get_mut(id) {
+                        job.stage = Some(format!("installing {name} on {to_ip}"));
+                        job.progress = Some(0);
+                    }
+                });
+                let plan = crate::handlers::queue::plan_install(
+                    state,
+                    &json!({
+                        "ip": to_ip,
+                        "source_kind": "ftp",
+                        "source_remote_path": format!("{into}/{name}"),
+                        "pkg_name": name,
+                    }),
+                )
+                .map_err(|e| anyhow::anyhow!("copied to {into}, but the install could not start: {e}"))?;
+                install(state, id, &plan).await.map_err(|e| {
+                    anyhow::anyhow!("copied to {into}, but installing {name} on {to_ip} failed: {e}")
+                })?;
+                say(format!("{name} installed on {to_ip}"));
+            }
+        }
+    }
     // A move: the copy is safe on the other side, so the title goes off the
     // source console the only supported way - RPI's own uninstall.
-    if request.get("uninstall_after").and_then(Value::as_bool) == Some(true) {
+    if request.get("uninstall_after").and_then(Value::as_bool) == Some(true) && !installed {
+        say(format!(
+            "{title} was left installed on {from_ip}: nothing installed it on {to_ip}, and a package file alone is not the game"
+        ));
+    } else if request.get("uninstall_after").and_then(Value::as_bool) == Some(true) {
         state.jobs.with(|queue| {
             if let Some(job) = queue.get_mut(id) {
                 job.stage = Some("uninstalling on the source console".into());

@@ -3,6 +3,11 @@ import { api } from '../lib/api.js';
 import ProgressBar from './UI/ProgressBar';
 
 const API = '/saves';
+const CARRY_LABEL = {
+  'copy-install': 'Copy and install',
+  'move-install': 'Move and install',
+  copy: 'Copy only',
+};
 // Where Apollo Save Tool on a PS4 puts "export decrypted save files": on
 // the internal drive or on a USB drive.
 // Kept in step with the Apollo folders in core/.../handlers/saves.rs.
@@ -169,6 +174,10 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   const [pkgs, setPkgs] = useState({});
   const [dests, setDests] = useState([]);
   const [dest, setDest] = useState('');
+  // How a game is carried over: install it on the PS5 (the console registers
+  // it itself and plays it from that drive), and whether the PS4 keeps it.
+  const [carryMode, setCarryMode] = useState('copy-install'); // copy-install | move-install | copy
+  const [carrySave, setCarrySave] = useState(false);
   const [gameJobs, setGameJobs] = useState([]);
   const [filter, setFilter] = useState('');
   const [tab, setTab] = useState(() => {
@@ -340,13 +349,28 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
     const ps4 = ps4s.find((p) => String(p.id) === String(srcPid));
     if (!ps5 || !ps4 || !dest) return;
     const size = (pkgs[row.title]?.app_bytes || 0) + (pkgs[row.title]?.patch_bytes || 0);
-    if (!confirm(`Copy ${row.name} (${fmtBytes(size) || 'unknown size'}) from the PS4 to ${dest} on the PS5?\n\nNothing on the PS4 is changed. The files go straight from one console to the other.`)) return;
+    const install = carryMode !== 'copy';
+    const move = carryMode === 'move-install';
+    const what = `${CARRY_LABEL[carryMode]} ${row.name} (${fmtBytes(size) || 'unknown size'})`;
+    if (!confirm(`${what} from the PS4 to ${dest} on the PS5?\n\n${install
+      ? 'The PS5 installs the package once it has it, so it plays as its own title.'
+      : 'The PS5 plays it through ShadowMountPlus, which scans that folder.'}\n${move
+      ? 'Then the PS4 uninstalls it - only after the install on the PS5 has worked.'
+      : 'Nothing on the PS4 is changed.'}`)) return;
     try {
       await api.post(`/library/${ps5.ip_address}/ps4-game`, {
         from_ip: ps4.ip_address, title: row.title, folder: dest,
+        install, uninstall_after: move,
       });
       onNotification?.(`Carrying ${row.name} to the PS5 - follow it here or under Tasks`, 'success');
       refreshGameJobs();
+      // The save cannot follow the game in one step: the PS5 only accepts one
+      // into a save it made itself, which this game has not run to make yet.
+      // So the PS4's save is kept here, ready for the 💾 button afterwards.
+      if (carrySave && row.save) {
+        await backupPs4(row.title, true);
+        onNotification?.(`${row.name}: its PS4 save is being backed up here - after the game has saved once on the PS5, use 💾 Copy save to PS5`, 'info');
+      }
     } catch (e) { notifyErr(e); }
   };
 
@@ -380,8 +404,8 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
   // Saves onto this computer: one game's, or a whole console's. Each save
   // is mounted in turn, so a whole console takes a while - the job box says
   // where it is.
-  const backupPs4 = async (title) => {
-    if (!title && !confirm('Copy every save on the PS4 to this computer? Each one is mounted in turn, so this takes a while.')) return;
+  const backupPs4 = async (title, quiet = false) => {
+    if (!title && !quiet && !confirm('Copy every save on the PS4 to this computer? Each one is mounted in turn, so this takes a while.')) return;
     try { setJob((await api.post(`${API}/ps4/${srcPid}/backup-all`, title ? { title } : {})).job); } catch (e) { notifyErr(e); }
   };
   const backupPs5 = async (title) => {
@@ -476,7 +500,7 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
                     ? (dest ? `Copy app.pkg${pkg.patch_bytes ? ' and patch.pkg' : ''} straight to the PS5` : 'Pick where it should land on the PS5')
                     : 'Only a game installed from a package can be carried over - a disc game keeps none'}
                 >
-                  {carrying ? `🎮 ${carrying.progress ?? 0}%` : '🎮 Copy game to PS5'}
+                  {carrying ? `🎮 ${carrying.progress ?? 0}%` : `🎮 ${CARRY_LABEL[carryMode]}`}
                 </button>
               )}
               {mode === 'games' && r.onPs5 && <span className="text-xs text-muted">Nothing to carry over</span>}
@@ -591,6 +615,25 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
               </select>
             )}
           </div>
+          {tab === 'games' && (
+            <div className="flex gap-sm flex-wrap items-center mb-sm">
+              <select
+                className="select"
+                value={carryMode}
+                onChange={(e) => setCarryMode(e.target.value)}
+                style={{ flex: '1 1 220px', minHeight: 40 }}
+                title="Copy and install: the PS5 installs the package and plays it as its own title. Move also uninstalls it on the PS4, but only once the install worked."
+              >
+                <option value="copy-install">{CARRY_LABEL['copy-install']} on the PS5</option>
+                <option value="move-install">{CARRY_LABEL['move-install']} (removes it from the PS4)</option>
+                <option value="copy">{CARRY_LABEL.copy} (ShadowMount plays the package)</option>
+              </select>
+              <label className="flex items-center gap-xs text-sm" title="The PS4's save is backed up onto this computer, ready to be copied into the PS5's save once the game has made one there.">
+                <input type="checkbox" checked={carrySave} onChange={(e) => setCarrySave(e.target.checked)} />
+                Take the save too
+              </label>
+            </div>
+          )}
           {tab === 'games' && gameJobs.filter((j) => isActive(j.status)).length > 0 && (
             <div className="text-xs text-muted mb-sm">
               {gameJobs.filter((j) => isActive(j.status)).length} game copy in progress - it keeps going if you leave this screen.

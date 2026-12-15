@@ -1791,6 +1791,8 @@ async fn carrying_a_ps4_game_over_is_checked_before_a_byte_moves() {
     assert_eq!(queued[0]["request"]["folder"], json!("/mnt/usb0/homebrew"));
     // A copy leaves the source console alone; only a move asks for its uninstall.
     assert_eq!(queued[0]["request"]["uninstall_after"], json!(false));
+    // And it only installs on the destination when asked to.
+    assert_eq!(queued[0]["request"]["install"], json!(false));
 
     let (status, _) = call(
         &core,
@@ -1801,6 +1803,7 @@ async fn carrying_a_ps4_game_over_is_checked_before_a_byte_moves() {
             "title": "CUSA12345",
             "folder": "/mnt/usb0/homebrew",
             "uninstall_after": true,
+            "install": true,
         })),
     )
     .await;
@@ -1810,7 +1813,8 @@ async fn carrying_a_ps4_game_over_is_checked_before_a_byte_moves() {
     assert_eq!(queued.len(), 2);
     assert!(queued
         .iter()
-        .any(|job| job["request"]["uninstall_after"] == json!(true)));
+        .any(|job| job["request"]["uninstall_after"] == json!(true)
+            && job["request"]["install"] == json!(true)));
 }
 
 #[tokio::test]
