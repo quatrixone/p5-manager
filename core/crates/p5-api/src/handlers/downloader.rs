@@ -1,6 +1,6 @@
 //! The Downloads screen and the download queue's own routes. A download goes
-//! either into a folder on this machine or straight onto the console, which
-//! fetches it itself; `downloads.rs` runs them.
+//! into a folder on this machine, onto a share, or onto the console, where
+//! it is streamed over FTP as it arrives; `downloads.rs` runs them.
 
 use crate::downloads::{Downloads, Job, Status};
 use crate::reply::{fail, ok};
@@ -348,19 +348,22 @@ fn local_job(
             format!("File exists: {}. Set overwrite=true.", file.display()),
         ));
     }
-    Ok(new_job(
-        state,
-        url,
-        filename,
-        named.is_some(),
-        rules::Destination::Local,
-        folder.to_string_lossy().to_string(),
-        None,
+    Ok(asked_for(
+        new_job(
+            state,
+            url,
+            filename,
+            named.is_some(),
+            rules::Destination::Local,
+            folder.to_string_lossy().to_string(),
+            None,
+        ),
+        body,
     ))
 }
 
-/// A download the console does itself. Nothing passes through this machine, so
-/// all that is checked is the address and the folder on the console.
+/// A download onto the console. It is streamed there as it arrives, so what
+/// is checked is the address and the folder on the console.
 fn console_job(
     state: &State,
     body: &Value,
@@ -390,19 +393,22 @@ fn console_job(
             "dest_path must be an absolute path on the console".to_string(),
         ));
     }
-    // zftpd names the file itself; this is a label until it reports one.
+    // The server may name the file itself; this is a label until it does.
     let filename = match named {
         Some(name) => rules::sanitize_name(name),
         None => rules::name_from_url(url),
     };
-    Ok(new_job(
-        state,
-        url,
-        filename,
-        named.is_some(),
-        rules::Destination::Console,
-        format!("{ip}:{folder}"),
-        Some(ip),
+    Ok(asked_for(
+        new_job(
+            state,
+            url,
+            filename,
+            named.is_some(),
+            rules::Destination::Console,
+            format!("{ip}:{folder}"),
+            Some(ip),
+        ),
+        body,
     ))
 }
 
@@ -451,7 +457,7 @@ fn share_job(
         None,
     );
     job.share = Some(id);
-    Ok(job)
+    Ok(asked_for(job, body))
 }
 
 fn new_job(
@@ -485,7 +491,24 @@ fn new_job(
         auto_start: false,
         torrent_file: None,
         torrent_staging: None,
+        source_tag: None,
+        unpack: false,
+        password: None,
     }
+}
+
+/// The two things the form says about the file itself rather than about where
+/// it goes: whether to unpack it once it lands, and the password of an
+/// archive that has one.
+fn asked_for(mut job: Job, body: &Value) -> Job {
+    job.unpack = body.get("unpack").and_then(Value::as_bool).unwrap_or(false);
+    job.password = body
+        .get("password")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|password| !password.is_empty())
+        .map(str::to_string);
+    job
 }
 
 /// So the module is used the same way whether or not a route needs it.

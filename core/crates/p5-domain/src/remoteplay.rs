@@ -195,28 +195,40 @@ pub fn describe_quit(prohibited: bool, reason: &str, detail: &str, app_reason: O
 pub const ATTEMPT_WAIT_MS: u64 = 8_000;
 /// The pause before asking a console that refused us again.
 pub const RETRY_PAUSE_MS: u64 = 1_000;
+/// The pause before asking again when the console says Remote Play is in
+/// use. An attempt of ours that failed after the session request leaves the
+/// console holding that session, and it needs some seconds to let go - one
+/// second is not enough, and asking too early only gets the same answer.
+pub const IN_USE_PAUSE_MS: u64 = 5_000;
+
+/// Whether the console said Remote Play is already in use.
+pub fn in_use(reason: &str) -> bool {
+    reason.to_lowercase().contains("in use")
+}
 
 /// Whether a session that ended is worth asking for again.
 ///
 /// Remote Play on the console can crash, and the session it left behind is
 /// reported as crashed or still in use until the console has cleared it.
 /// chiaki keeps asking for about twenty seconds, which is why reconnecting
-/// after a crash works there. "In use" is not ours to retry: the caller waits
-/// for the console to let the previous session go and tells the user how
-/// long. A console waiting on a system message answers the same way however
-/// often it is asked, so that one is reported at once too.
+/// after a crash works there. "In use" before we have asked at all is
+/// somebody else's session: the caller says so. After an attempt of our own
+/// it is the console still holding what we just asked for, so it is worth
+/// waiting out. A console waiting on a system message answers the same way
+/// however often it is asked, so that one is reported at once.
 pub fn worth_retrying(
     prohibited: bool,
     reason: &str,
     error: bool,
     app_reason: Option<&str>,
     budget_left_ms: u64,
+    we_already_tried: bool,
 ) -> bool {
     if prohibited || !error {
         return false;
     }
-    if reason.to_lowercase().contains("in use") {
-        return false;
+    if in_use(reason) {
+        return we_already_tried && budget_left_ms > IN_USE_PAUSE_MS;
     }
     if app_reason.is_some_and(|reason| app_reason_text(reason).is_some()) {
         return false;
@@ -484,18 +496,36 @@ mod tests {
     #[test]
     fn only_a_session_that_might_come_up_is_asked_for_again() {
         // A crash, with budget left: worth another go.
-        assert!(worth_retrying(false, "crashed", true, None, 10_000));
+        assert!(worth_retrying(false, "crashed", true, None, 10_000, false));
         // Out of budget.
-        assert!(!worth_retrying(false, "crashed", true, None, 500));
+        assert!(!worth_retrying(false, "crashed", true, None, 500, false));
         // The console says Remote Play is not allowed at all.
-        assert!(!worth_retrying(true, "crashed", true, None, 10_000));
-        // Somebody else is on it: the caller waits and says how long.
-        assert!(!worth_retrying(false, "Session in use", true, None, 10_000));
+        assert!(!worth_retrying(true, "crashed", true, None, 10_000, false));
+        // "In use" before we asked for anything is somebody else's session.
+        assert!(!worth_retrying(
+            false,
+            "Session in use",
+            true,
+            None,
+            10_000,
+            false
+        ));
+        // After an attempt of ours it is our own session the console has not
+        // let go of yet, so it is waited out - unless the budget is gone.
+        assert!(worth_retrying(false, "Session in use", true, None, 10_000, true));
+        assert!(!worth_retrying(false, "Session in use", true, None, 3_000, true));
         // A system message on its screen answers the same however often it
         // is asked.
-        assert!(!worth_retrying(false, "quit", true, Some("0x80108b26"), 10_000));
+        assert!(!worth_retrying(
+            false,
+            "quit",
+            true,
+            Some("0x80108b26"),
+            10_000,
+            false
+        ));
         // It ended without an error, so there is nothing to retry.
-        assert!(!worth_retrying(false, "stopped", false, None, 10_000));
+        assert!(!worth_retrying(false, "stopped", false, None, 10_000, false));
     }
 
     #[test]

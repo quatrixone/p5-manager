@@ -26,12 +26,29 @@ import { crumbsOf } from '../../lib/localPath.js';
 //   fileFilter    : optional (name) => boolean used to grey out files
 //                   that don't match (e.g. only .pkg / .ffpfsc). Ignored
 //                   when selectFiles=false.
+//   source        : where to browse - { kind: 'local' } (this machine, the
+//                   default), { kind: 'ps5', ip } (a console over FTP) or
+//                   { kind: 'smb', id } (a Windows share). The three answer
+//                   the same { path, files, parent }, so only the address
+//                   changes.
+
+// Where the picker starts and what it offers as quick tabs, per source. The
+// local roots come from the server, which is why that list is empty here.
+const ROOTS = {
+  local: [],
+  ps5: ['/data', '/data/homebrew', '/data/pkg', '/mnt'],
+  smb: ['/'],
+};
+
 export default function FolderPickerModal({
   open, onClose, onPick, initialPath,
   title = 'Choose a folder',
   selectFiles = false,
   fileFilter,
+  source = { kind: 'local' },
 }) {
+  const kind = source?.kind || 'local';
+  const where = kind === 'smb' ? String(source?.id || '') : String(source?.ip || '');
   const [path, setPath] = useState(initialPath || '');
   const [pathInput, setPathInput] = useState(initialPath || '');
   const [entries, setEntries] = useState([]);
@@ -55,6 +72,15 @@ export default function FolderPickerModal({
 
   useEffect(() => {
     if (!open) return;
+    if (kind !== 'local') {
+      const known = ROOTS[kind] || [];
+      setRoots(known);
+      if (!path && known.length) {
+        setPath(known[0]);
+        setPathInput(known[0]);
+      }
+      return;
+    }
     (async () => {
       const d = await apiSafe.get('/convert/local/roots');
       if (!d) return;
@@ -64,14 +90,22 @@ export default function FolderPickerModal({
         setPathInput(d.roots[0]);
       }
     })();
-  }, [open]);
+  }, [open, kind, where]);
 
   const browse = useCallback(async (p) => {
-    if (!p) return;
+    if (p == null || (kind !== 'smb' && !p)) return;
+    if (kind !== 'local' && !where) {
+      setError(kind === 'smb' ? 'Select an SMB source first' : 'Select a console first');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const d = await api.post('/convert/local/browse', { path: p });
+      const d = kind === 'smb'
+        ? await api.post(`/convert/sources/${where}/browse`, { subPath: p })
+        : kind === 'ps5'
+          ? await api.post('/convert/ftp/browse', { ip: where, path: p })
+          : await api.post('/convert/local/browse', { path: p });
       setPath(d.path);
       setPathInput(d.path);
       setEntries(d.files || []);
@@ -82,7 +116,8 @@ export default function FolderPickerModal({
     } finally {
       setLoading(false);
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, where]);
 
   useEffect(() => {
     if (open && path) browse(path);
@@ -97,14 +132,17 @@ export default function FolderPickerModal({
     browse(next);
   };
 
+  // A share has no mkdir endpoint, so the control is hidden for one.
+  const canCreate = kind !== 'smb';
+
   const createFolder = async () => {
     const name = newName.trim();
     if (!name) return;
-    // Dedicated /convert/local/mkdir endpoint; backend creates intermediate dirs recursively.
+    // Both mkdir endpoints create the folders above the new one too.
+    const made = path === '/' ? `/${name}` : `${path.replace(/\/$/, '')}/${name}`;
     try {
-      await api.post('/convert/local/mkdir', {
-        path: path === '/' ? `/${name}` : `${path.replace(/\/$/, '')}/${name}`,
-      });
+      if (kind === 'ps5') await api.post('/convert/ftp/mkdir', { ip: where, path: made });
+      else await api.post('/convert/local/mkdir', { path: made });
       setNewName('');
       browse(path);
     } catch (e) {
@@ -252,6 +290,7 @@ export default function FolderPickerModal({
           })}
         </div>
 
+        {canCreate && (
         <div className="flex gap-xs items-center">
           <input
             className="input"
@@ -265,6 +304,7 @@ export default function FolderPickerModal({
             ＋ New folder
           </button>
         </div>
+        )}
       </div>
     </Modal>
   );

@@ -231,6 +231,7 @@ export default function GameCompressor({ profiles = [], onNotification }) {
                   <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>{game.path}</div>
                   <ConsoleGameActions ip={ip} game={game} roots={lib?.roots || []}
                                       onStarted={() => { onNotification?.('Conversion started on the console', 'success'); loadJobs(); }}
+                                      onQueuedHere={() => onNotification?.('Queued here: the title is copied off the console first — follow it in Tasks', 'success')}
                                       onError={m => onNotification?.(m, 'error')} />
                 </div>
               )}

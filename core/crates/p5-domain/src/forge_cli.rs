@@ -60,6 +60,79 @@ pub fn download_url(asset: &Asset) -> String {
     )
 }
 
+/// Whether this mode is the core's own exFAT writer rather than a conversion
+/// Forge runs. `exfat-lz4` is not one of them: there the image is the source.
+pub fn is_own_exfat(mode: &str) -> bool {
+    mode == "exfat-file" || mode == "exfat-folder"
+}
+
+/// Forge's target for one of the Convert screen's modes.
+fn format_for(mode: &str, chosen: Option<&str>) -> anyhow::Result<String> {
+    Ok(match mode {
+        "forge" | "" => chosen.unwrap_or("folder").to_string(),
+        "pack-file" | "pack-folder" => "ffpfsc".to_string(),
+        "lz4-folder" | "exfat-lz4" | "ffpfsc-lz4" => "lz4".to_string(),
+        other => anyhow::bail!("{other} is not a conversion that runs here"),
+    })
+}
+
+/// What an output is called when the screen did not say.
+fn default_output_name(source: &str, format: &str) -> String {
+    let stem = std::path::Path::new(source)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().to_string())
+        .unwrap_or_else(|| "converted".to_string());
+    match format {
+        "folder" => format!("{stem}-converted"),
+        "lz4" => format!("{stem}-lz4"),
+        other => format!("{stem}.{other}"),
+    }
+}
+
+/// The Convert screen's own shape as a request Forge understands. The screen
+/// speaks of a mode, a source and an output *name*; Forge wants its target
+/// and a whole output path, and the output goes beside the source. The source
+/// is given rather than read out of the body, because one on a console is
+/// copied here first and the request has to name that copy.
+pub fn request_from_screen(body: &Value, source: &str) -> anyhow::Result<Value> {
+    let mode = body.get("mode").and_then(Value::as_str).unwrap_or("forge");
+    let forge = body.get("forge").cloned().unwrap_or(Value::Null);
+    let format = format_for(mode, forge.get("format").and_then(Value::as_str))?;
+    // Everything Forge takes is already in the screen's `forge` object; the
+    // older modes send only a level, and at the top.
+    let mut request = forge.as_object().cloned().unwrap_or_default();
+    if !request.contains_key("lz4_level") {
+        if let Some(level) = body.get("lz4_level").filter(|level| !level.is_null()) {
+            request.insert("lz4_level".into(), level.clone());
+        }
+    }
+    if !request.contains_key("full_verify") {
+        if let Some(verify) = body.get("verify").and_then(Value::as_bool) {
+            request.insert("full_verify".into(), Value::Bool(verify));
+        }
+    }
+    let name = body
+        .get("output_name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| default_output_name(source, &format));
+    let named = std::path::Path::new(&name);
+    let output = if named.is_absolute() || name.contains('/') || name.contains('\\') {
+        name.clone()
+    } else {
+        std::path::Path::new(source)
+            .parent()
+            .map(|parent| parent.join(&name).to_string_lossy().to_string())
+            .unwrap_or(name)
+    };
+    request.insert("format".into(), Value::String(format));
+    request.insert("source".into(), Value::String(source.to_string()));
+    request.insert("output".into(), Value::String(output));
+    Ok(Value::Object(request))
+}
+
 /// The arguments for one conversion. `format` is Forge's own target name
 /// (folder, exfat, ffpkg, ffpfs, ffpfsc, pkg, lz4) and the packs are flags, as
 /// in its API - so a packed source is unpacked on the way by the same request.
@@ -219,6 +292,54 @@ pub fn parse_line(line: &str) -> Option<Event> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_screens_modes_become_forge_targets_and_a_whole_output_path() {
+        // The Forge mode takes the target the user picked, and everything
+        // else in that object goes through untouched.
+        let body = json!({
+            "mode": "forge",
+            "output_name": "PPSA1.ffpfsc",
+            "forge": { "format": "ffpfsc", "inner": "ffpkg", "zstd_pack": true, "zstd_level": 7 },
+        });
+        let request = request_from_screen(&body, "/data/games/PPSA1").unwrap();
+        assert_eq!(request["format"], "ffpfsc");
+        assert_eq!(request["source"], "/data/games/PPSA1");
+        assert_eq!(request["output"], "/data/games/PPSA1.ffpfsc");
+        assert_eq!(request["inner"], "ffpkg");
+        assert_eq!(request["zstd_level"], 7);
+        // It has to be an argument list Forge accepts.
+        let args = convert_args(&request).unwrap();
+        assert!(args.contains(&"--zstd-pack".to_string()));
+
+        // The older modes name their target themselves.
+        for (mode, format) in [
+            ("pack-file", "ffpfsc"),
+            ("pack-folder", "ffpfsc"),
+            ("lz4-folder", "lz4"),
+            ("exfat-lz4", "lz4"),
+            ("ffpfsc-lz4", "lz4"),
+        ] {
+            let body = json!({ "mode": mode, "lz4_level": 9 });
+            let request = request_from_screen(&body, "/data/games/PPSA1.exfat").unwrap();
+            assert_eq!(request["format"], format, "{mode}");
+            // No name given: one is made beside the source.
+            assert!(request["output"]
+                .as_str()
+                .unwrap()
+                .starts_with("/data/games/PPSA1"));
+        }
+
+        // The core writes its own exFAT images, so those are not sent here.
+        assert!(is_own_exfat("exfat-file") && is_own_exfat("exfat-folder"));
+        assert!(!is_own_exfat("exfat-lz4"));
+        assert!(request_from_screen(&json!({ "mode": "exfat-file" }), "/x").is_err());
+
+        // An output name that is a path of its own is left alone.
+        let body = json!({ "mode": "forge", "output_name": "/data/out/PPSA1.ffpkg", "forge": { "format": "ffpkg" } });
+        let request = request_from_screen(&body, "/data/games/PPSA1").unwrap();
+        assert_eq!(request["output"], "/data/out/PPSA1.ffpkg");
+    }
 
     #[test]
     fn every_desktop_platform_has_a_build() {

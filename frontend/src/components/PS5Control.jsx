@@ -142,7 +142,9 @@ function PS5Control({ profiles, onNotification, onProfilesChanged }) {
     ps5Status.markWaking();
     setWaking(true);
     try {
-      const data = await api.post('/remoteplay/wake', { profile_id: defaultProfile.id });
+      // /api/remoteplay/wake looks the console up by address, not by profile id
+      // (unlike /standby, which takes either).
+      const data = await api.post('/remoteplay/wake', { ip: defaultProfile.ip_address });
       if (data.success) {
         showToast(`Wake sent to the ${consoleLabel}`, 'success');
         setTimeout(() => ps5Status.refresh(true), 1500);

@@ -323,6 +323,11 @@ pre,
 .app-status-menu-item.active { color: var(--accent); }
 .app-status-menu-item .ip { font-family: 'JetBrains Mono', monospace; font-size: 0.74rem; color: var(--muted); }
 .app-status-menu-check { width: 14px; flex-shrink: 0; color: var(--accent); }
+.app-status-menu-row { display: flex; align-items: center; gap: 2px; }
+.app-status-menu-row > .app-status-menu-item:first-child { flex: 1; min-width: 0; }
+.app-status-menu-wake { flex-shrink: 0; width: 44px; justify-content: center; padding: 8px; color: var(--text-soft); font-size: 1rem; transition: background 0.12s, color 0.12s, transform 0.08s; }
+.app-status-menu-wake:hover, .app-status-menu-wake:focus-visible { background: var(--accent); color: var(--accent-ink); }
+.app-status-menu-wake:active { transform: scale(0.92); }
 .app-status-menu-manage { border-top: 1px solid var(--border); border-radius: 0 0 8px 8px; margin-top: 4px; color: var(--text-soft); }
 .app-status {
   cursor: pointer;

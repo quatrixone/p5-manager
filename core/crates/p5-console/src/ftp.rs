@@ -584,6 +584,26 @@ pub fn upload_reader<R: std::io::Read>(
     result
 }
 
+/// The same, onto the end of a file that is already there: an interrupted
+/// transfer carries on instead of starting the file again.
+pub fn append_reader<R: std::io::Read>(
+    ip: &str,
+    port: u16,
+    login: &Login,
+    reader: &mut R,
+    dest_dir: &str,
+    file_name: &str,
+) -> Result<u64> {
+    let mut stream = connect(ip, port, login)?;
+    let result = (|| -> Result<u64> {
+        stream.transfer_type(suppaftp::types::FileType::Binary)?;
+        stream.cwd(clean_path(dest_dir))?;
+        Ok(stream.append_file(file_name, reader)?)
+    })();
+    let _ = stream.quit();
+    result
+}
+
 /// Makes a folder and every folder above it. The console's daemon has no
 /// recursive mkdir, and an existing folder is not an error here.
 fn ensure_dir(stream: &mut FtpStream, path: &str) -> Result<()> {

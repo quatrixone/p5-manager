@@ -51,6 +51,10 @@ hex = "0.4.3"
 # Only the library, with rustls for the trackers it talks to - the same TLS
 # the rest of the core uses.
 librqbit = { version = "9.1", default-features = false, features = ["rust-tls"] }
+# One share page per file host says where the file really is, and each says
+# it its own way: that is two dozen patterns over a page's HTML, which is
+# what a regex engine is for.
+regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 reqwest = { version = "0.12.12", default-features = false, features = ["json", "rustls-tls"] }
 # bundled: SQLite is compiled from source, so a cross build never hunts for a
 # system libsqlite3 - which is what breaks an Android NDK build.

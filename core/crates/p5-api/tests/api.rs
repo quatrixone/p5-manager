@@ -1789,6 +1789,28 @@ async fn carrying_a_ps4_game_over_is_checked_before_a_byte_moves() {
     assert_eq!(queued[0]["title"], json!("CUSA12345"));
     // The trailing slash the picker leaves behind is not part of the folder.
     assert_eq!(queued[0]["request"]["folder"], json!("/mnt/usb0/homebrew"));
+    // A copy leaves the source console alone; only a move asks for its uninstall.
+    assert_eq!(queued[0]["request"]["uninstall_after"], json!(false));
+
+    let (status, _) = call(
+        &core,
+        "POST",
+        "/api/library/10.0.0.5/ps4-game",
+        Some(json!({
+            "from_ip": "10.0.0.4",
+            "title": "CUSA12345",
+            "folder": "/mnt/usb0/homebrew",
+            "uninstall_after": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, all) = call(&core, "GET", "/api/convert/queue/all", None).await;
+    let queued = all["ps4-game"]["items"].as_array().unwrap();
+    assert_eq!(queued.len(), 2);
+    assert!(queued
+        .iter()
+        .any(|job| job["request"]["uninstall_after"] == json!(true)));
 }
 
 #[tokio::test]

@@ -89,7 +89,15 @@ object Ddp {
         val credential = wakeCredential(registKeyHex)
         val addr = InetAddress.getByName(ip)
         for (ps5 in listOf(true, false)) {
-            val body = message("WAKEUP", mapOf("user-credential" to credential), ps5)
+            // A PS5 ignores a WAKEUP without these four client fields.
+            val fields = mapOf(
+                "client-type" to "vr",
+                "auth-type" to "R",
+                "model" to "w",
+                "app-type" to "r",
+                "user-credential" to credential,
+            )
+            val body = message("WAKEUP", fields, ps5)
             sock.send(DatagramPacket(body, body.size, addr, PORTS[ps5]!!))
         }
     }

@@ -159,11 +159,18 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
         ("Update", format!("/user/patch/{title}/patch.pkg"), "patch.pkg"),
     ] {
         let (probe_ip, probe_login, probe_path) = (from_ip.clone(), from_login.clone(), source.clone());
-        let total = tokio::task::spawn_blocking(move || {
+        let probed = tokio::task::spawn_blocking(move || {
             p5_console::ftp::size_of(&probe_ip, from_port, &probe_login, &probe_path)
         })
-        .await?
-        .unwrap_or(0);
+        .await?;
+        // A console that refuses the connection is not a console without the
+        // file, and the two used to read the same.
+        if let (Err(e), "Game") = (&probed, what) {
+            anyhow::bail!(
+                "could not read {source} on {from_ip} over FTP: {e}. Is GoldHEN FTP running there?"
+            );
+        }
+        let total = probed.unwrap_or(0);
         if total == 0 {
             if what == "Game" {
                 // A disc game keeps no package of its own, so there is
@@ -206,61 +213,85 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
         say(format!("{what}: {:.2} GB copied", bytes as f64 / 1e9));
     }
 
-    // ShadowMount plays what it finds in the folders it scans, so the game is
-    // only listed once its folder is one of them. Its settings go back whole
-    // - only the scan paths differ - because it checks every field it knows.
-    state.jobs.with(|queue| {
-        if let Some(job) = queue.get_mut(id) {
-            job.stage = Some("telling ShadowMount to scan the folder".into());
-        }
-    });
-    let port = crate::handlers::library::shadowmount_port(state);
-    let settings = p5_console::shadowmount::get(&state.http, &to_ip, port, "/settings").await;
-    match settings {
-        Ok(settings) => {
-            let paths: Vec<Value> = settings
-                .get("scan_paths")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            let known = paths.iter().any(|path| path.as_str() == Some(&folder));
-            if known {
-                say("The folder is already one ShadowMount scans".into());
-            } else {
-                let mut update = settings.clone();
-                if let Some(update) = update.as_object_mut() {
-                    // What it derives itself is not something to send back.
-                    update.remove("status");
-                    update.remove("scan_path_count");
-                    let mut paths = paths;
-                    paths.push(json!(folder));
-                    update.insert("scan_paths".into(), Value::Array(paths));
-                }
-                match p5_console::shadowmount::call(
-                    &state.http,
-                    &to_ip,
-                    port,
-                    "/settings/update",
-                    update,
-                    std::time::Duration::from_secs(60),
-                )
-                .await
-                {
-                    Ok(_) => say(format!("{folder} is now one of ShadowMount's scan paths")),
-                    Err(e) => say(format!(
-                        "Copied, but ShadowMount would not take the scan path: {e} - add {folder} on the console"
-                    )),
+    // A PS4 has no ShadowMount: there the package is only copied, and the
+    // console still plays the title it has installed.
+    if crate::handlers::library::is_ps4(state, &to_ip) {
+        say(format!(
+            "Copied to {into} - a PS4 has no ShadowMount, so nothing was registered there"
+        ));
+    } else {
+        // ShadowMount plays what it finds in the folders it scans, so the game is
+        // only listed once its folder is one of them. Its settings go back whole
+        // - only the scan paths differ - because it checks every field it knows.
+        state.jobs.with(|queue| {
+            if let Some(job) = queue.get_mut(id) {
+                job.stage = Some("telling ShadowMount to scan the folder".into());
+            }
+        });
+        let port = crate::handlers::library::shadowmount_port(state);
+        let settings = p5_console::shadowmount::get(&state.http, &to_ip, port, "/settings").await;
+        match settings {
+            Ok(settings) => {
+                let paths: Vec<Value> = settings
+                    .get("scan_paths")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let known = paths.iter().any(|path| path.as_str() == Some(&folder));
+                if known {
+                    say("The folder is already one ShadowMount scans".into());
+                } else {
+                    let mut update = settings.clone();
+                    if let Some(update) = update.as_object_mut() {
+                        // What it derives itself is not something to send back.
+                        update.remove("status");
+                        update.remove("scan_path_count");
+                        let mut paths = paths;
+                        paths.push(json!(folder));
+                        update.insert("scan_paths".into(), Value::Array(paths));
+                    }
+                    match p5_console::shadowmount::call(
+                        &state.http,
+                        &to_ip,
+                        port,
+                        "/settings/update",
+                        update,
+                        std::time::Duration::from_secs(60),
+                    )
+                    .await
+                    {
+                        Ok(_) => say(format!("{folder} is now one of ShadowMount's scan paths")),
+                        Err(e) => say(format!(
+                            "Copied, but ShadowMount would not take the scan path: {e} - add {folder} on the console"
+                        )),
+                    }
                 }
             }
+            Err(e) => say(format!(
+                "Copied, but ShadowMount did not answer ({e}) - add {folder} to its scan paths on the console"
+            )),
         }
-        Err(e) => say(format!(
-            "Copied, but ShadowMount did not answer ({e}) - add {folder} to its scan paths on the console"
-        )),
     }
     say(format!(
         "{files} file(s), {:.2} GB, in {into}",
         copied as f64 / 1e9
     ));
+    // A move: the copy is safe on the other side, so the title goes off the
+    // source console the only supported way - RPI's own uninstall.
+    if request.get("uninstall_after").and_then(Value::as_bool) == Some(true) {
+        state.jobs.with(|queue| {
+            if let Some(job) = queue.get_mut(id) {
+                job.stage = Some("uninstalling on the source console".into());
+            }
+        });
+        match crate::handlers::library::rpi_uninstall(state, &from_ip, &title).await {
+            Ok(_) => say(format!("{title} uninstalled on {from_ip}")),
+            Err(e) => anyhow::bail!(
+                "copied to {into}, but {title} could not be uninstalled on {from_ip}: {e}. \
+                 Make sure Remote Package Installer is running there, then remove it on the console."
+            ),
+        }
+    }
     Ok(())
 }
 
@@ -970,19 +1001,126 @@ async fn extract(state: &Arc<State>, id: &str, request: &Value) -> anyhow::Resul
     Ok(())
 }
 
+/// Copies what is being converted off a console onto this machine, into the
+/// downloads folder, and answers with where it landed. A title is a folder or
+/// a single image, so both are handled; FTP is what the console offers.
+async fn stage_from_console(state: &Arc<State>, id: &str, ftp: &Value) -> anyhow::Result<String> {
+    let ip = ftp
+        .get("ip")
+        .and_then(Value::as_str)
+        .filter(|ip| !ip.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("that source has no console address"))?
+        .to_string();
+    let remote = ftp
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("that source has no path on the console"))?
+        .to_string();
+    let name = p5_domain::download::sanitize_name(
+        remote.trim_end_matches('/').rsplit('/').next().unwrap_or("title"),
+    );
+    let into = crate::handlers::local::downloads_dir(state)
+        .ok_or_else(|| anyhow::anyhow!("this build has nowhere to put the copy"))?
+        .join("staged")
+        .join(&name);
+    let (port, login) = crate::handlers::files::connection(state, &ip);
+    state.jobs.with(|queue| {
+        if let Some(job) = queue.get_mut(id) {
+            job.stage = Some("copying from the console".into());
+            job.progress = Some(0);
+            job.say(&format!("[ftp] {ip}:{remote} -> {}", into.display()));
+        }
+    });
+    // How much there is to fetch, so the copy has a percentage. A console
+    // that cannot say leaves it a byte count in the log.
+    let (size_ip, size_remote, size_login) = (ip.clone(), remote.clone(), login.clone());
+    let total = tokio::task::spawn_blocking(move || {
+        p5_console::ftp::size_of(&size_ip, port, &size_login, &size_remote).unwrap_or(0)
+    })
+    .await
+    .unwrap_or(0);
+    let (for_progress, job_id) = (state.clone(), id.to_string());
+    // One reporter for both shapes: a tree says how big each finished file
+    // was, a single file says how far it has got.
+    let report = Arc::new(move |so_far: u64| {
+        let percent = p5_domain::download::percent_done(so_far, total, false);
+        for_progress.jobs.with(|queue| {
+            if let Some(job) = queue.get_mut(&job_id) {
+                job.progress = Some(percent);
+            }
+        });
+    });
+    let target = into.clone();
+    let copied = tokio::task::spawn_blocking(move || {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        if p5_console::ftp::is_dir(&ip, port, &login, &remote)? {
+            let counted = std::sync::atomic::AtomicU64::new(0);
+            let each = |_path: &str, bytes: u64| {
+                let so_far = counted.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed) + bytes;
+                report(so_far);
+            };
+            let (files, bytes) = p5_console::ftp::download_tree(&ip, port, &login, &remote, &target, &each)?;
+            Ok::<(u64, u64), anyhow::Error>((files, bytes))
+        } else {
+            let one = |so_far: u64| report(so_far);
+            let bytes = p5_console::ftp::download_to(&ip, port, &login, &remote, &target, &one)?;
+            Ok((1, bytes))
+        }
+    })
+    .await?;
+    match copied {
+        Ok((files, bytes)) => {
+            state.jobs.with(|queue| {
+                if let Some(job) = queue.get_mut(id) {
+                    job.progress = Some(100);
+                    job.say(&format!(
+                        "[ftp] {files} file(s), {:.1} MB copied here",
+                        bytes as f64 / 1e6
+                    ));
+                }
+            });
+            Ok(into.to_string_lossy().to_string())
+        }
+        Err(e) => {
+            // Half a game is not a source; it goes with the failure.
+            let _ = std::fs::remove_dir_all(&into);
+            let _ = std::fs::remove_file(&into);
+            Err(e)
+        }
+    }
+}
+
 /// A conversion. On a console it is PS5 Dump Forge's own job API; on this
 /// machine it is the same program as a command, so both go through its checks.
 async fn convert(state: &Arc<State>, id: &str, request: &Value) -> anyhow::Result<()> {
     // An exFAT image is made here: the core lays it out and writes it, so
     // there is no loop device and no mkfs to ask for.
     let mode = request.get("mode").and_then(Value::as_str).unwrap_or("");
-    if mode.starts_with("exfat") {
+    if p5_domain::forge_cli::is_own_exfat(mode) {
         return exfat_image(state, id, request).await;
     }
     let on_console = request.get("ip").and_then(Value::as_str).map(str::to_string);
     if let Some(ip) = on_console {
         return convert_on_console(state, id, &ip, request).await;
     }
+    // The program runs on this machine, so a title that is on a console is
+    // copied here first.
+    let source = match request.get("source_ftp").filter(|ftp| !ftp.is_null()) {
+        Some(ftp) => stage_from_console(state, id, ftp).await?,
+        None => request
+            .get("source_path")
+            .or_else(|| request.get("source"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    };
+    if source.is_empty() {
+        anyhow::bail!("that conversion has no source");
+    }
+    let request = &p5_domain::forge_cli::request_from_screen(request, &source)?;
     let Some(data_dir) = state.data_dir.clone() else {
         anyhow::bail!("this build has nowhere to keep the converter");
     };

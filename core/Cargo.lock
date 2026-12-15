@@ -2636,6 +2636,7 @@ dependencies = [
  "aes-gcm",
  "anyhow",
  "hex",
+ "regex",
  "serde_json",
  "sha2",
 ]

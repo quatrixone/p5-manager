@@ -8,7 +8,9 @@
 pub enum Destination {
     /// A folder on the machine running the core.
     Local,
-    /// The console's own downloader, which fetches the file itself.
+    /// A folder on the console: the file is streamed there over FTP as it
+    /// arrives, so nothing is written on this machine. A torrent is the
+    /// exception - Transmission on the console fetches that itself.
     Console,
     /// A Windows share: the file is fetched here and then put on the share,
     /// because smbclient cannot fetch a URL itself.
@@ -72,19 +74,44 @@ pub fn sanitize_name(name: &str) -> String {
 /// The last path segment of a URL, percent-decoded, as the file's name.
 pub fn name_from_url(url: &str) -> String {
     let without_scheme = url.split("://").nth(1).unwrap_or(url);
-    let path = without_scheme
-        .split(['?', '#'])
-        .next()
-        .unwrap_or_default()
+    let after_host = without_scheme
         .split_once('/')
-        .map(|(_, path)| path)
+        .map(|(_, rest)| rest)
         .unwrap_or_default();
+    let (path, query) = match after_host.split_once('?') {
+        Some((path, query)) => (path, query.split('#').next().unwrap_or_default()),
+        None => (after_host.split('#').next().unwrap_or_default(), ""),
+    };
+    // A host that hands the file over from a script says the name in the
+    // query rather than in the path.
+    for (key, value) in query.split('&').filter_map(|pair| pair.split_once('=')) {
+        if ["filename", "file_name", "name", "file"].contains(&key) && !value.is_empty() {
+            let named = sanitize_name(&percent_decode(value));
+            if named != "download.bin" {
+                return named;
+            }
+        }
+    }
     let last = path.rsplit('/').find(|part| !part.is_empty());
     match last {
-        Some(name) => sanitize_name(&percent_decode(name)),
-        None => "download.bin".to_string(),
+        // A path that ends in the name of the page is not a file's name.
+        Some(name) if !NOT_A_NAME.contains(&name.to_ascii_lowercase().as_str()) => {
+            sanitize_name(&percent_decode(name))
+        }
+        _ => "download.bin".to_string(),
     }
 }
+
+/// The last part of an address that is the page, not the file on it.
+const NOT_A_NAME: [&str; 7] = [
+    "file",
+    "download",
+    "uc",
+    "view",
+    "index.html",
+    "index.php",
+    "share",
+];
 
 /// The name the server itself asked for, out of `Content-Disposition`.
 pub fn name_from_disposition(header: &str) -> Option<String> {
@@ -127,6 +154,40 @@ fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// How many HTTP connections a transfer streamed onto the console opens at
+/// once. One connection is as fast as the file host lets it be, and the hosts
+/// these files live on cap a single one; several ranges at a time is what
+/// makes the difference. `STREAM_SEGMENT` is how much one of them fetches
+/// before the next, and segments wait in memory to be written in order, so
+/// the two numbers together bound how much memory a transfer takes.
+pub const STREAM_WORKERS: usize = 4;
+pub const STREAM_SEGMENT: u64 = 4 * 1024 * 1024;
+
+/// The byte ranges still to fetch, in the order they have to be written. Each
+/// is `(first, last)` as an HTTP `Range` header wants them - last included.
+/// `from` is where to carry on, which is how an interrupted transfer picks up
+/// what is already on the console.
+pub fn segments(from: u64, total: u64, segment: u64) -> Vec<(u64, u64)> {
+    if total == 0 || segment == 0 || from >= total {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut at = from;
+    while at < total {
+        let end = (at + segment).min(total) - 1;
+        out.push((at, end));
+        at = end + 1;
+    }
+    out
+}
+
+/// What a half-written file is called while it is being streamed. The name
+/// the user asked for only appears once every byte is there, so an
+/// interrupted transfer can never be mistaken for a finished game.
+pub fn part_name(file: &str, job: &str) -> String {
+    format!("{file}.{job}.ps5part")
+}
+
 /// How far along, as a whole percent, for a transfer whose size the server
 /// may not have told us.
 pub fn percent_done(done: u64, total: u64, finished: bool) -> u8 {
@@ -143,6 +204,52 @@ pub fn percent_done(done: u64, total: u64, finished: bool) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_comes_from_the_query_when_the_path_is_only_a_page() {
+        assert_eq!(
+            name_from_url("https://host.test/d/Game%20One.pkg"),
+            "Game One.pkg"
+        );
+        assert_eq!(
+            name_from_url("https://host.test/get.php?filename=Game.rar&id=9"),
+            "Game.rar"
+        );
+        // The page's own name is not the file's.
+        assert_eq!(name_from_url("https://host.test/x/download"), "download.bin");
+        assert_eq!(
+            name_from_url("https://host.test/share/abc123/view"),
+            "download.bin"
+        );
+        assert_eq!(name_from_url("https://host.test/"), "download.bin");
+    }
+
+    #[test]
+    fn a_file_is_cut_into_ranges_that_cover_it_exactly_once() {
+        assert_eq!(segments(0, 10, 4), vec![(0, 3), (4, 7), (8, 9)]);
+        assert_eq!(segments(0, 8, 4), vec![(0, 3), (4, 7)]);
+        assert_eq!(segments(0, 3, 4), vec![(0, 2)]);
+        assert_eq!(segments(0, 1, 1), vec![(0, 0)]);
+        // Carrying on from what is already there.
+        assert_eq!(segments(4, 10, 4), vec![(4, 7), (8, 9)]);
+        assert_eq!(segments(9, 10, 4), vec![(9, 9)]);
+        // Nothing left to fetch, nothing to fetch at all, and a segment size
+        // that would never end.
+        assert!(segments(10, 10, 4).is_empty());
+        assert!(segments(11, 10, 4).is_empty());
+        assert!(segments(0, 0, 4).is_empty());
+        assert!(segments(0, 10, 0).is_empty());
+        // Every byte, in order, with no gap and no overlap.
+        let ranges = segments(0, 1000, 64);
+        assert_eq!(ranges.first(), Some(&(0, 63)));
+        assert_eq!(ranges.last(), Some(&(960, 999)));
+        assert!(ranges.windows(2).all(|two| two[1].0 == two[0].1 + 1));
+    }
+
+    #[test]
+    fn a_half_written_file_is_named_so_it_cannot_be_taken_for_the_real_one() {
+        assert_eq!(part_name("game.pkg", "dl-7"), "game.pkg.dl-7.ps5part");
+    }
 
     #[test]
     fn only_http_addresses_are_fetched_and_a_torrent_is_recognised() {

@@ -124,6 +124,41 @@ pub fn needs_a_tool(kind: Kind) -> bool {
     kind != Kind::Exfat
 }
 
+/// What `unrar-ps5` (bizkut) reads when it is sent to a console: the one
+/// archive to unpack, where it is, where it goes, and its password. Written
+/// to `/data/unrar/config.ini` before the payload is sent. `delete_after`
+/// makes the payload remove the archive once it is unpacked, which is also
+/// how this app sees that it finished.
+///
+/// The key names and their order are that payload's own; the upstream Python
+/// of ChillQuant/direct-stream-ps5 (MIT) writes the same file.
+pub fn console_unrar_config(
+    filename: &str,
+    archive_location: &str,
+    extract_location: &str,
+    password: &str,
+    delete_after: bool,
+) -> anyhow::Result<String> {
+    if password.contains(['\r', '\n']) {
+        anyhow::bail!("an archive password cannot have a line break in it");
+    }
+    if filename.is_empty() || filename.contains(['\r', '\n', '/', '\\']) || filename.contains("..") {
+        anyhow::bail!("{filename} is not one file in one folder");
+    }
+    Ok(format!(
+        "filename={filename}\n\
+         archive_location={archive_location}\n\
+         archive_password={password}\n\
+         delete_after={}\n\
+         extract_location={extract_location}\n\
+         threads=0\n\
+         nice=-20\n\
+         cpu_mask=0\n\
+         progress=10\n",
+        u8::from(delete_after),
+    ))
+}
+
 /// How to unpack this archive into that folder. A password is passed on the
 /// command line, as every one of these tools wants it.
 pub fn command(kind: Kind, archive: &str, destination: &str, password: &str, tools: Tools) -> Command {
@@ -232,6 +267,27 @@ pub fn percent_in(line: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_console_payload_is_told_one_archive_and_nothing_else() {
+        let config =
+            console_unrar_config("Game.rar", "/data/homebrew", "/data/homebrew", "secret", true).unwrap();
+        assert!(config.starts_with("filename=Game.rar\n"));
+        assert!(config.contains("archive_location=/data/homebrew\n"));
+        assert!(config.contains("archive_password=secret\n"));
+        assert!(config.contains("delete_after=1\n"));
+        assert!(config.contains("extract_location=/data/homebrew\n"));
+        assert!(config.ends_with("progress=10\n"));
+        assert!(console_unrar_config("Game.rar", "/data", "/data", "", false)
+            .unwrap()
+            .contains("delete_after=0\n"));
+        // A name that is a path, or a password that would end the line, would
+        // let the config say something it was not asked to.
+        assert!(console_unrar_config("../Game.rar", "/data", "/data", "", true).is_err());
+        assert!(console_unrar_config("sub/Game.rar", "/data", "/data", "", true).is_err());
+        assert!(console_unrar_config("", "/data", "/data", "", true).is_err());
+        assert!(console_unrar_config("Game.rar", "/data", "/data", "a\nfilename=x", true).is_err());
+    }
 
     #[test]
     fn a_name_says_what_kind_of_archive_it_is() {

@@ -37,7 +37,7 @@ pub fn shadowmount_port(state: &State) -> u16 {
         .unwrap_or(shadowmount::DEFAULT_PORT)
 }
 
-fn is_ps4(state: &State, ip: &str) -> bool {
+pub(crate) fn is_ps4(state: &State, ip: &str) -> bool {
     state
         .db
         .profile_by_ip(ip)
@@ -574,7 +574,25 @@ pub async fn ps4(state: Shared, Path(ip): Path<String>) -> Response {
 
 /// Remote Package Installer's own app removal, which is the only supported
 /// way: deleting `/user/app` over FTP would leave the console's app database
-/// inconsistent.
+/// inconsistent. The carry-over job calls it too, for a move.
+pub(crate) async fn rpi_uninstall(state: &State, ip: &str, title_id: &str) -> Result<Value, String> {
+    let response = state
+        .http
+        .post(format!("http://{ip}:{RPI_PORT}/api/uninstall_game"))
+        .json(&json!({ "title_id": title_id }))
+        .timeout(Duration::from_secs(20))
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let code = response.status();
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let refused = body.get("error").and_then(Value::as_str).map(str::to_string);
+    if !code.is_success() || refused.is_some() || body.get("success") == Some(&json!(false)) {
+        return Err(refused.unwrap_or_else(|| format!("Remote Package Installer returned HTTP {code}")));
+    }
+    Ok(body)
+}
+
 pub async fn ps4_uninstall(
     state: Shared,
     Path((ip, title_id)): Path<(String, String)>,
@@ -589,33 +607,18 @@ pub async fn ps4_uninstall(
     if body.get("confirm").and_then(Value::as_bool) != Some(true) {
         return fail(StatusCode::BAD_REQUEST, "confirm required");
     }
-    let answer = state
-        .http
-        .post(format!("http://{ip}:{RPI_PORT}/api/uninstall_game"))
-        .json(&json!({ "title_id": title_id }))
-        .timeout(Duration::from_secs(20))
-        .send()
-        .await;
-    let failed = |why: String| {
-        fail(
+    match rpi_uninstall(&state, &ip, &title_id).await {
+        Ok(body) => {
+            state.log("info", format!("PS4 uninstall {title_id} on {ip}"));
+            ok(json!({ "success": true, "title_id": title_id, "result": body }))
+        }
+        Err(why) => fail(
             StatusCode::BAD_GATEWAY,
             format!(
                 "PS4 uninstall failed: {why}. Make sure Remote Package Installer is running on the console."
             ),
-        )
-    };
-    let response = match answer {
-        Ok(response) => response,
-        Err(e) => return failed(e.to_string()),
-    };
-    let code = response.status();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
-    let refused = body.get("error").and_then(Value::as_str).map(str::to_string);
-    if !code.is_success() || refused.is_some() || body.get("success") == Some(&json!(false)) {
-        return failed(refused.unwrap_or_else(|| format!("Remote Package Installer returned HTTP {code}")));
+        ),
     }
-    state.log("info", format!("PS4 uninstall {title_id} on {ip}"));
-    ok(json!({ "success": true, "title_id": title_id, "result": body }))
 }
 
 // ── A package from this machine onto a PS4 ────────────────────────────────
@@ -903,17 +906,28 @@ pub async fn ps4_game(state: Shared, Path(ip): Path<String>, Json(body): Json<Va
             "folder must be an absolute path on the PS5",
         );
     }
+    // A move is the same copy, with the PS4's own uninstall after it: the
+    // files go nowhere the console knows about, so the title has to be
+    // removed the supported way or app.db keeps a row with nothing behind it.
+    let uninstall_after = body
+        .get("uninstall_after")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let request = json!({
         "from_ip": from,
         "ip": ip,
         "title": title,
         "folder": folder,
         "scan_path": folder,
+        "uninstall_after": uninstall_after,
     });
     let id = state.jobs.add("ps4-game", &title, request);
     state.log(
         "info",
-        format!("Carrying {title} from {from} to {ip}:{folder}/{title}"),
+        format!(
+            "Carrying {title} from {from} to {ip}:{folder}/{title}{}",
+            if uninstall_after { " (move)" } else { "" }
+        ),
     );
     ok(json!({
         "success": true,

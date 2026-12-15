@@ -26,6 +26,8 @@ const KEEP_FRAMES: usize = 120;
 const STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 /// How often that is checked.
 const WATCHDOG_TICK: Duration = Duration::from_secs(5);
+/// How long a console woken out of rest mode is given to become ready.
+const WAKE_TIMEOUT: Duration = Duration::from_secs(45);
 
 /// One live session.
 pub struct Session {
@@ -227,6 +229,9 @@ pub async fn start(state: &Arc<crate::state::State>, wanted: &Wanted) -> Result<
         return Ok(already);
     }
     let helper = helper().ok_or("p5rp is not installed beside this core")?;
+    // A console in rest mode never answers a session request, so it is woken
+    // first - the same DDP credential `/api/remoteplay/wake` uses.
+    wake_if_resting(state, wanted).await?;
     let deadline = Instant::now() + START_TIMEOUT;
     let mut attempt = 0;
     loop {
@@ -281,16 +286,110 @@ pub async fn start(state: &Arc<crate::state::State>, wanted: &Wanted) -> Result<
             error,
             app_reason.as_deref(),
             left.as_millis() as u64,
+            attempt > 1,
         ) {
             state.sessions.clear_retry_status(&wanted.ip);
+            // The console held the session through every attempt of ours, so
+            // the one it is busy with is a leftover of this app, not another
+            // client the user could close. Say what actually clears it.
+            if rules::in_use(&reason) && attempt > 1 {
+                return Err(
+                    "the console is still holding a Remote Play session from an earlier \
+                            attempt and would not let go. Put it in standby and wake it (Remote \
+                            Play: Standby, then Wake PS5) to clear it, then start again."
+                        .into(),
+                );
+            }
             return Err(said);
         }
+        // "In use" after an attempt of our own is that attempt: the console
+        // is still holding the session it just gave us, so say that instead
+        // of blaming a client the user does not have open.
+        let ours = rules::in_use(&reason);
+        let said = if ours {
+            "the console is still letting go of the session we just asked for".to_string()
+        } else {
+            said
+        };
         state.log("info", format!("rp {}: {said} - asking again", wanted.ip));
-        let wait = Duration::from_millis(rules::RETRY_PAUSE_MS);
+        let wait = Duration::from_millis(if ours {
+            rules::IN_USE_PAUSE_MS
+        } else {
+            rules::RETRY_PAUSE_MS
+        });
         state.sessions.set_retry_status(&wanted.ip, &said, wait);
         tokio::time::sleep(wait).await;
         state.sessions.clear_retry_status(&wanted.ip);
     }
+}
+
+/// Whether a DDP answer means the console is in rest mode. A console that
+/// said nothing is left alone: the session attempt gives the better error.
+fn resting(code: Option<u64>) -> bool {
+    code == Some(u64::from(p5_domain::ddp::STATUS_STANDBY))
+}
+
+/// The console's DDP status code, or nothing when it did not answer.
+async fn ddp_code(ip: &str) -> Option<u64> {
+    let ip = ip.to_string();
+    tokio::task::spawn_blocking(move || {
+        p5_console::probe::discover(&ip).and_then(|answer| answer.get("status_code").and_then(Value::as_u64))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Wakes a console that is in rest mode and waits until it says it is ready.
+/// Does nothing for a console that is already up or does not answer DDP at
+/// all - there the session attempt itself gives the better error.
+async fn wake_if_resting(state: &Arc<crate::state::State>, wanted: &Wanted) -> Result<(), String> {
+    if !resting(ddp_code(&wanted.ip).await) {
+        return Ok(());
+    }
+    let account = state
+        .db
+        .profile_by_ip(&wanted.ip)
+        .ok()
+        .flatten()
+        .and_then(|profile| {
+            profile
+                .get("psn_account_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap_or_default();
+    let (ip, key) = (wanted.ip.clone(), wanted.regist_key.clone());
+    state.log(
+        "info",
+        format!("rp {ip}: the console is in rest mode - waking it"),
+    );
+    tokio::task::spawn_blocking(move || {
+        p5_console::ddp::wake(&ip, &key)?;
+        // LAUNCH dismisses the account picker a woken console shows.
+        if !account.is_empty() {
+            let _ = p5_console::ddp::launch(&ip, &account);
+        }
+        Ok::<(), anyhow::Error>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("the console could not be woken: {e}"))?;
+    let deadline = Instant::now() + WAKE_TIMEOUT;
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if ddp_code(&wanted.ip).await == Some(u64::from(p5_domain::ddp::STATUS_OK)) {
+            state.sessions.clear_retry_status(&wanted.ip);
+            return Ok(());
+        }
+        state.sessions.set_retry_status(
+            &wanted.ip,
+            "waking the console",
+            deadline.saturating_duration_since(Instant::now()),
+        );
+    }
+    state.sessions.clear_retry_status(&wanted.ip);
+    Err("the console stayed in rest mode - wake it by hand and try again".into())
 }
 
 async fn wait_for_start(session: &Arc<Mutex<Session>>, timeout: Duration) -> bool {
@@ -647,8 +746,16 @@ pub fn recent(state: &Arc<crate::state::State>, id: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{gone_quiet, STREAM_TIMEOUT};
+    use super::{gone_quiet, resting, STREAM_TIMEOUT};
     use std::time::Duration;
+
+    #[test]
+    fn only_a_console_that_said_standby_is_woken() {
+        assert!(resting(Some(620)));
+        assert!(!resting(Some(200)));
+        // No DDP answer at all: not our business.
+        assert!(!resting(None));
+    }
 
     #[test]
     fn only_a_connected_session_that_went_silent_counts_as_dead() {

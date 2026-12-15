@@ -27,7 +27,7 @@ function startPath({ value, browsePath, selectFiles, fallbackPath }) {
 export function BrowseButton({
   value = '', onPick, selectFiles = false, fileFilter, browsePath,
   fallbackPath = '/mnt', compact = false, small = false, disabled = false,
-  title, pickerTitle,
+  title, pickerTitle, source,
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -50,6 +50,7 @@ export function BrowseButton({
           initialPath={startPath({ value, browsePath, selectFiles, fallbackPath })}
           selectFiles={selectFiles}
           fileFilter={fileFilter}
+          source={source}
           title={pickerTitle || (selectFiles ? 'Choose a file' : 'Choose a folder')}
         />
       )}

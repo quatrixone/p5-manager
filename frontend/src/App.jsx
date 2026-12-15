@@ -356,10 +356,23 @@ function App() {
   const setDefaultProfile = async (id) => {
     try {
       await api.post(`/profiles/${id}/set-default`);
-      showNotification('Default console updated', 'success');
+      showNotification(`Switched to ${profiles.find(p => p.id === id)?.name || 'the other console'}`, 'success');
       fetchProfiles();
     } catch (err) {
       showNotification(err.message, 'error');
+    }
+  };
+
+  // Wake from the console picker, so a console in rest mode can be woken
+  // without switching to it first. /remoteplay/wake takes an address, not an
+  // id (unlike /standby, which takes either).
+  const wakeProfile = async (profile) => {
+    try {
+      const data = await api.post('/remoteplay/wake', { ip: profile.ip_address });
+      if (data.success) showNotification(`Wake sent to ${profile.name}`, 'success');
+      else showNotification(`Wake failed: ${data.error || 'Unknown error'}`, 'error');
+    } catch (err) {
+      showNotification(`Wake error: ${err.message}`, 'error');
     }
   };
 
@@ -474,6 +487,7 @@ function App() {
             profile={defaultProfile}
             profiles={profiles}
             onSwitch={setDefaultProfile}
+            onWake={wakeProfile}
             onManage={() => setActiveTab('settings')}
           />
         )}
@@ -575,8 +589,8 @@ function App() {
 // The pill is also the console switcher: a click lists the profiles and
 // picking one makes it the default, which is the console the whole UI works
 // with.
-function TopbarPs5Status({ profile, profiles = [], onSwitch, onManage }) {
-  const { state, portStatus } = usePs5Status();
+function TopbarPs5Status({ profile, profiles = [], onSwitch, onWake, onManage }) {
+  const { state, portStatus, markWaking } = usePs5Status();
   const [open, setOpen] = useState(false);
   const label = {
     online: portStatus?.reachable ? 'Payload host up' : 'Console online',
@@ -613,19 +627,30 @@ function TopbarPs5Status({ profile, profiles = [], onSwitch, onManage }) {
           <div className="app-status-menu" role="menu">
             <div className="app-status-menu-title">Console</div>
             {profiles.map(p => (
-              <button
-                key={p.id}
-                type="button"
-                role="menuitemradio"
-                aria-checked={p.id === profile.id}
-                className={`app-status-menu-item ${p.id === profile.id ? 'active' : ''}`}
-                onClick={() => pick(p.id)}
-              >
-                <span className="app-status-menu-check">{p.id === profile.id ? '✓' : ''}</span>
-                <span className="truncate" style={{ flex: 1, minWidth: 0 }}>{p.name}</span>
-                <ConsoleTypeBadge consoleType={p.console_type} />
-                <span className="ip">{p.ip_address}</span>
-              </button>
+              <div key={p.id} className="app-status-menu-row" role="none">
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={p.id === profile.id}
+                  className={`app-status-menu-item ${p.id === profile.id ? 'active' : ''}`}
+                  onClick={() => pick(p.id)}
+                >
+                  <span className="app-status-menu-check">{p.id === profile.id ? '✓' : ''}</span>
+                  <span className="truncate" style={{ flex: 1, minWidth: 0 }}>{p.name}</span>
+                  <ConsoleTypeBadge consoleType={p.console_type} />
+                  <span className="ip">{p.ip_address}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="app-status-menu-item app-status-menu-wake"
+                  title={`Wake ${p.name}`}
+                  aria-label={`Wake ${p.name}`}
+                  onClick={() => { setOpen(false); if (p.id === profile.id) markWaking?.(); onWake?.(p); }}
+                >
+                  ⏻
+                </button>
+              </div>
             ))}
             <button type="button" className="app-status-menu-item app-status-menu-manage" onClick={() => { setOpen(false); onManage?.(); }}>
               ⚙ Add or edit consoles…

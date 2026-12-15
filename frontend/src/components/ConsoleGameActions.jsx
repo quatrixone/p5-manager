@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api, apiSafe } from '../lib/api.js';
 
-// "Convert to…" for one title, run by PS5 Dump Forge on the console itself.
+// "Convert to…" for one title. It runs either on the console itself or here
+// on the host that serves this page - there the title is copied off the
+// console over FTP first and the same program converts it locally.
 // Every option here is one of its own targets and the arguments go through
 // as its ConvertRequest, so nothing is translated on the way.
 //
@@ -42,7 +44,10 @@ const parentOf = (p) => {
   return cut > 0 ? p.slice(0, cut) : '/';
 };
 
-export default function ConsoleGameActions({ ip, game, busy, roots = [], onStarted, onError }) {
+export default function ConsoleGameActions({ ip, game, busy, roots = [], onStarted, onQueuedHere, onError }) {
+  // Where the work happens: on the console, or here - which means copying the
+  // title onto this machine first.
+  const [place, setPlace] = useState('console');
   const [target, setTarget] = useState('zstd');
   const [zstdLevel, setZstdLevel] = useState('5');
   const [lz4Level, setLz4Level] = useState('9');
@@ -57,6 +62,7 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
   const [preview, setPreview] = useState('');
 
   const chosen = useMemo(() => TARGETS.find(t => t.id === target) || TARGETS[0], [target]);
+  const name = String(game?.path || '').replace(/\/+$/, '').split('/').pop() || 'title';
   const sourceDir = parentOf(game?.path);
   const dirs = useMemo(() => {
     const all = [sourceDir, ...roots, ...roots.map(r => `${r}/homebrew`)];
@@ -80,8 +86,10 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
     return () => { live = false; };
   }, [ip, game?.path, dir, chosen]);
 
-  const request = () => {
-    const r = { source: game.path, format: chosen.format, output: preview };
+  // Everything but the source and the output: the same whichever machine runs
+  // it, because both run the same program.
+  const options = () => {
+    const r = { format: chosen.format };
     if (chosen.zstd) { r.zstd_pack = true; r.zstd_level = Number(zstdLevel); }
     // format 'lz4' already means packed; lz4: 'pack' is the other way to ask.
     if (chosen.lz4) r.lz4_level = Number(lz4Level);
@@ -90,8 +98,13 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
     // Packs in the source have to come apart before anything else is written.
     if (game.zstd_packed && !chosen.zstd) r.zstd_unpack = true;
     if (game.lz4_packed && !chosen.lz4) r.lz4 = 'unpack';
-    if (original === 'delete') r.delete_source = true;
     if (fullVerify) r.full_verify = true;
+    return r;
+  };
+
+  const request = () => {
+    const r = { ...options(), source: game.path, output: preview };
+    if (original === 'delete') r.delete_source = true;
     return r;
   };
 
@@ -99,8 +112,21 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
     setStarting(true);
     setRefusal('');
     try {
-      const id = await api.post(`/forge/${ip}/api/start_job`, { request: request() });
-      onStarted?.(chosen, id);
+      if (place === 'here') {
+        // The core copies the title off the console and converts it here. It
+        // names the output itself, beside the copy, and the console's own
+        // files are left alone.
+        const d = await api.post('/convert/convert/queue', {
+          title: game.title_name || game.title_id || name,
+          mode: 'forge',
+          source_ftp: { ip, path: game.path },
+          forge: options(),
+        });
+        onQueuedHere?.(d?.id, chosen);
+      } else {
+        const id = await api.post(`/forge/${ip}/api/start_job`, { request: request() });
+        onStarted?.(chosen, id);
+      }
     } catch (e) {
       // Forge answers its own words on a refusal; retrying helps nobody.
       if (e.status === 400 || e.status === 409 || e.status === 429) setRefusal(e.message);
@@ -109,10 +135,19 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
     setStarting(false);
   };
 
-  const disabled = !!busy || starting || !preview;
+  // A conversion here needs no name from the console; one there does.
+  const disabled = !!busy || starting || (place === 'console' && !preview);
 
   return (
     <div className="flex-col gap-sm">
+      <label className="text-xs text-muted">Where it runs
+        <select className="select mt-xs" value={place} disabled={!!busy || starting}
+                onChange={e => setPlace(e.target.value)}>
+          <option value="console">On the console — nothing is copied</option>
+          <option value="here">Here — copy the title over first, then convert</option>
+        </select>
+      </label>
+
       <label className="text-xs text-muted">Convert to
         <select className="select mt-xs" value={chosen.id} disabled={!!busy || starting}
                 onChange={e => setTarget(e.target.value)}>
@@ -166,19 +201,30 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
         </label>
       )}
 
-      <label className="text-xs text-muted">Where it lands
-        <select className="select mt-xs" value={dir} disabled={disabled}
-                onChange={e => setDir(e.target.value)}>
-          {dirs.map(d => <option key={d} value={d}>{d === sourceDir ? `${d}  (beside the original)` : d}</option>)}
-        </select>
-      </label>
+      {place === 'console' ? (
+        <>
+          <label className="text-xs text-muted">Where it lands
+            <select className="select mt-xs" value={dir} disabled={disabled}
+                    onChange={e => setDir(e.target.value)}>
+              {dirs.map(d => <option key={d} value={d}>{d === sourceDir ? `${d}  (beside the original)` : d}</option>)}
+            </select>
+          </label>
 
-      <label className="text-xs text-muted">The original
-        <select className="select mt-xs" value={original} disabled={disabled}
-                onChange={e => setOriginal(e.target.value)}>
-          {Object.entries(ORIGINAL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-        </select>
-      </label>
+          <label className="text-xs text-muted">The original
+            <select className="select mt-xs" value={original} disabled={disabled}
+                    onChange={e => setOriginal(e.target.value)}>
+              {Object.entries(ORIGINAL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </label>
+        </>
+      ) : (
+        <div className="text-xs text-muted">
+          The copy and the finished file land in this installation's downloads
+          folder, under <code>staged/{name}</code>. The console keeps its own
+          files - {bytes(game?.size)} travels over FTP first, so this is the
+          slower way unless the host is the faster machine.
+        </div>
+      )}
 
       <label className="flex gap-xs items-center text-xs text-muted">
         <input type="checkbox" checked={fullVerify} disabled={disabled}
@@ -191,14 +237,18 @@ export default function ConsoleGameActions({ ip, game, busy, roots = [], onStart
           This title holds {game.zstd_packed ? 'zstd' : 'LZ4'} packs; the console takes them apart on the way.
         </div>
       )}
-      {preview && <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>Output: {preview}</div>}
+      {place === 'console' && preview && (
+        <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>Output: {preview}</div>
+      )}
       {refusal && <div className="text-xs" style={{ color: 'var(--danger)' }}>The console refused: {refusal}</div>}
 
       <button className="btn btn-primary btn-sm" onClick={start} disabled={disabled || !game?.path}>
-        {starting ? '⏳ Starting…' : '🗜 Convert on the console'}
+        {starting ? '⏳ Starting…' : place === 'here' ? '🗜 Copy here and convert' : '🗜 Convert on the console'}
       </button>
       <div className="text-xs text-muted">
-        {bytes(game?.size)} · the job runs on the console, is verified against the source, and keeps going when this page is closed.
+        {bytes(game?.size)} · {place === 'here'
+          ? 'the copy and the conversion are one job in Tasks, and both keep going when this page is closed.'
+          : 'the job runs on the console, is verified against the source, and keeps going when this page is closed.'}
       </div>
     </div>
   );

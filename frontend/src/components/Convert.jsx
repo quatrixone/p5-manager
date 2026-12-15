@@ -331,12 +331,14 @@ function ConvertSection({ profiles, onNotification, onOpenQueue, initialPick, on
     if (!selected && !sourceFtp) return onNotification?.('Pick a source first', 'error');
     setRunning(true);
     try {
-      const d = await api.post('/convert/convert/queue', buildConvertParams());
+      await api.post('/convert/convert/queue', buildConvertParams());
       await apiSafe.post(`/convert/convert/queue/${autoStart ? 'resume' : 'pause'}`);
+      // The core answers with the job's id; the names are what this screen
+      // already holds.
+      const sourceName = String(sourceFtp?.path || selected).replace(/\/+$/, '').split('/').pop();
+      const what = `${sourceName} → ${outputName || 'a name the converter picks'}`;
       onNotification?.(
-        autoStart
-          ? `Started: ${d.item.source_name} → ${d.item.output_name}`
-          : `Added to queue: ${d.item.source_name} → ${d.item.output_name} — press ▶ in Queue to start`,
+        autoStart ? `Started: ${what}` : `Added to queue: ${what} — press ▶ in Queue to start`,
         autoStart ? 'success' : 'info',
       );
       setSelected('');

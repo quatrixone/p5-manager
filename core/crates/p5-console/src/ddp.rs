@@ -3,7 +3,7 @@
 //! and the credentials are in `p5-domain`.
 
 use anyhow::Result;
-use p5_domain::ddp::{launch_credential, message, parse, wake_credential};
+use p5_domain::ddp::{launch_credential, message, parse, wake_message};
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
@@ -50,9 +50,13 @@ pub fn status(ip: &str, timeout: Duration) -> Option<HashMap<String, String>> {
 
 /// Wakes a console in rest mode. It answers nothing; the caller polls status.
 pub fn wake(ip: &str, regist_key: &str) -> Result<()> {
-    let credential = wake_credential(regist_key)?;
     let socket = socket()?;
-    send_both(&socket, ip, "WAKEUP", &[("user-credential", &credential)])
+    for ps5 in [true, false] {
+        let port = if ps5 { PS5_PORT } else { PS4_PORT };
+        let address: SocketAddr = format!("{ip}:{port}").parse()?;
+        socket.send_to(&wake_message(regist_key, ps5)?, address)?;
+    }
+    Ok(())
 }
 
 /// Signs the account in on a console that has just woken, which is what

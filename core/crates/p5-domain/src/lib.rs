@@ -19,6 +19,7 @@ pub mod forge_cli;
 pub mod install;
 pub mod lan;
 pub mod library;
+pub mod links;
 pub mod localpath;
 pub mod news;
 pub mod pairing;

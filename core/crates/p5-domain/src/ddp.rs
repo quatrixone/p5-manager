@@ -60,6 +60,23 @@ pub fn wake_credential(regist_key: &str) -> Result<String> {
     Ok(number.to_string())
 }
 
+/// The whole WAKEUP message. A PS5 ignores one that does not carry these
+/// four client fields as well, which is why they are here and not optional.
+pub fn wake_message(regist_key: &str, ps5: bool) -> Result<Vec<u8>> {
+    let credential = wake_credential(regist_key)?;
+    Ok(message(
+        "WAKEUP",
+        &[
+            ("client-type", "vr"),
+            ("auth-type", "R"),
+            ("model", "w"),
+            ("app-type", "r"),
+            ("user-credential", &credential),
+        ],
+        ps5,
+    ))
+}
+
 /// LAUNCH's credential: sha256 of the decimal PSN account id.
 pub fn launch_credential(account_id: &str) -> String {
     hex::encode(Sha256::digest(account_id.trim().as_bytes()))
@@ -87,6 +104,19 @@ mod tests {
         assert!(String::from_utf8(message("SRCH", &[], false))
             .unwrap()
             .contains("00020020"));
+    }
+
+    #[test]
+    fn the_wake_message_carries_the_fields_a_ps5_insists_on() {
+        let sent = String::from_utf8(wake_message("12345678", true).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            "WAKEUP * HTTP/1.1\nclient-type:vr\nauth-type:R\nmodel:w\napp-type:r\nuser-credential:305419896\ndevice-discovery-protocol-version:00030010\n"
+        );
+        assert!(String::from_utf8(wake_message("12345678", false).unwrap())
+            .unwrap()
+            .contains("device-discovery-protocol-version:00020020"));
+        assert!(wake_message("not hex", true).is_err());
     }
 
     #[test]

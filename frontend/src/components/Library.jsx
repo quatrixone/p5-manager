@@ -4,6 +4,7 @@ import useVisiblePolling from '../hooks/useVisiblePolling';
 import { api, apiSafe } from '../lib/api.js';
 import ConsoleGameActions from './ConsoleGameActions';
 import ProgressBar from './UI/ProgressBar';
+import PathField from './UI/PathField';
 
 // PS5 library comes from ShadowMountPlus and supports storage operations.
 // PS4 library is an informational view read from app.db over FTP.
@@ -42,6 +43,7 @@ export default function Library({ profiles = [], onNotification }) {
   const [selected, setSelected] = useState(null); // title_id shown in the details modal
   const [picker, setPicker] = useState(null); // { game, op } - destination dialog
   const [dest, setDest] = useState('');
+  const [destIp, setDestIp] = useState(''); // PS4 copy/move: the console the package goes to
   const [customDest, setCustomDest] = useState('');
   const [deleteSource, setDeleteSource] = useState(false);
   const [deleting, setDeleting] = useState(null); // game pending delete confirmation
@@ -273,6 +275,32 @@ export default function Library({ profiles = [], onNotification }) {
     setDeleteSource(false);
     setPicker({ game: g, op });
   };
+  // A PS4 keeps an installed game as its own package (/user/app/<id>/app.pkg,
+  // the update beside it), so copying it is a file copy over FTP - to a folder
+  // on this PS4 or straight onto a PS5, where ShadowMount then plays it. A
+  // move is the same copy plus the PS4's own uninstall.
+  const openPs4Picker = (g, op) => {
+    const ps5 = profiles.find(p => String(p.console_type || '').toLowerCase() !== 'ps4');
+    const to = (ps5 || selectedProfile)?.ip_address || ip;
+    setDestIp(to);
+    setDest('__custom__');
+    setCustomDest(to === ip ? '/mnt/usb0' : '/data/homebrew');
+    setPicker({ game: g, op, ps4: true });
+  };
+  const startPs4Transfer = async () => {
+    const { game: g, op } = picker;
+    setBusy(true);
+    try {
+      await api.post(`/library/${destIp}/ps4-game`, {
+        from_ip: ip, title: g.title_id, folder: destPath, uninstall_after: op === 'move',
+      });
+      onNotification?.(`${OP_LABEL[op]} started: ${g.title_name || g.title_id} → ${destIp}:${destPath}/${g.title_id} - follow it under Tasks`, 'success');
+      setPicker(null);
+      setSelected(null);
+    } catch (e) { onNotification?.(e.message, 'error'); }
+    finally { setBusy(false); }
+  };
+
   const destPath = (dest === '__custom__' ? customDest : dest).trim();
   const startTransfer = async () => {
     const { game: g, op } = picker;
@@ -470,7 +498,9 @@ export default function Library({ profiles = [], onNotification }) {
             {jobActive && <div className="text-xs text-muted">A storage operation is running - move, copy, unpack and delete are available when it finishes.</div>}
             {isPs4Profile ? (
               <div className="lib-actions">
-                <button className="btn btn-danger" disabled={busy} onClick={() => setDeleting(game)}>🗑 Delete</button>
+                <button className="btn btn-secondary" disabled={busy} onClick={() => openPs4Picker(game, 'copy')} title="Copy this game's package to a folder on this PS4 or onto a PS5">📋 Copy to…</button>
+                <button className="btn btn-secondary" disabled={busy} onClick={() => openPs4Picker(game, 'move')} title="Copy the package, then uninstall the game on this PS4">➡ Move to…</button>
+                <button className="btn btn-danger" disabled={busy} onClick={() => setDeleting(game)} title="Remove the title and its files from this PS4">✖ Uninstall</button>
               </div>
             ) : <div className="lib-actions">
               {game.mounted
@@ -560,6 +590,10 @@ export default function Library({ profiles = [], onNotification }) {
                   game={engine.game}
                   roots={engine.roots || []}
                   onStarted={(fmt, id) => setConvertJob({ id: typeof id === 'number' ? id : id?.id, job: null })}
+                  onQueuedHere={() => {
+                    onNotification?.('Queued here: the title is copied off the console first — follow it in Tasks', 'success');
+                    setConverting(null);
+                  }}
                   onError={m => onNotification?.(m, 'error')}
                 />
               ) : (
@@ -604,13 +638,40 @@ export default function Library({ profiles = [], onNotification }) {
         footer={picker && (
           <>
             <button className="btn btn-ghost" onClick={() => setPicker(null)} disabled={busy}>Cancel</button>
-            <button className="btn btn-primary" onClick={startTransfer} disabled={busy || !destPath.startsWith('/') || tooSmall}>
+            <button className="btn btn-primary" onClick={picker.ps4 ? startPs4Transfer : startTransfer} disabled={busy || !destPath.startsWith('/') || (!picker.ps4 && tooSmall) || (picker.ps4 && !destIp)}>
               {busy ? '⏳ Starting…' : OP_LABEL[picker.op]}
             </button>
           </>
         )}
       >
-        {picker && (
+        {picker?.ps4 && (
+          <div className="flex-col gap-sm">
+            <div className="text-xs text-muted">
+              The game's package (app.pkg, and its update) goes to &lt;folder&gt;/{picker.game.title_id} over FTP.
+              {picker.op === 'move'
+                ? ' When the copy is done the game is uninstalled on this PS4 - the copy is files only, so the PS4 would otherwise keep both.'
+                : ' Nothing on this PS4 changes.'}
+            </div>
+            <select className="select" value={destIp} onChange={e => {
+              setDestIp(e.target.value);
+              setCustomDest(e.target.value === ip ? '/mnt/usb0' : '/data/homebrew');
+            }}>
+              {profiles.map(p => (
+                <option key={p.id} value={p.ip_address}>
+                  {String(p.console_type || '').toLowerCase() === 'ps4' ? 'PS4' : 'PS5'} · {p.name}{p.ip_address === ip ? ' (this console)' : ''}
+                </option>
+              ))}
+            </select>
+            <PathField value={customDest} onChange={v => { setDest('__custom__'); setCustomDest(v); }}
+              placeholder="/data/homebrew" source={{ kind: 'ps5', ip: destIp }} fallbackPath="/" />
+            <div className="text-xs text-muted">
+              {destIp && destIp !== ip
+                ? 'On a PS5 the folder is added to ShadowMount, which then plays the game from there.'
+                : 'A PS4 plays only what it has installed: the copy is a package file, so reinstall it from there (or from this app) when you want to play it from that drive.'}
+            </div>
+          </div>
+        )}
+        {picker && !picker.ps4 && (
           <div className="flex-col gap-sm">
             <div className="text-xs text-muted">
               {fmtBytes(pickerSize)} · now on {picker.game.storage.label}
@@ -646,7 +707,7 @@ export default function Library({ profiles = [], onNotification }) {
       <Modal
         isOpen={!!deleting}
         onClose={() => { if (!busy) setDeleting(null); }}
-        title="Delete Homebrew files"
+        title={isPs4Profile ? 'Uninstall from the PS4' : 'Delete Homebrew files'}
         footer={deleting && (
           <>
             <button className="btn btn-ghost" onClick={() => setDeleting(null)} disabled={busy}>No</button>
@@ -659,7 +720,7 @@ export default function Library({ profiles = [], onNotification }) {
         {deleting && (
           <div className="flex-col gap-sm">
             <div className="text-sm">
-              {isPs4Profile ? <>Permanently delete <b>{deleting.title_name || deleting.title_id}</b> ({deleting.title_id}) from this PS4? The Homebrew title and its files will be removed. This can’t be undone.</>
+              {isPs4Profile ? <>Uninstall <b>{deleting.title_name || deleting.title_id}</b> ({deleting.title_id}) from this PS4? Remote Package Installer removes the title and its files - the console's own way, so app.db stays right. This can’t be undone.</>
                 : <>Permanently delete <b>{deleting.title_name || deleting.title_id}</b> ({fmtBytes(sizeOf(deleting))}) from this console? This can’t be undone.</>}
             </div>
             {!isPs4Profile && <div className="text-xs text-muted" style={{ wordBreak: 'break-all' }}>{deleting.path}</div>}

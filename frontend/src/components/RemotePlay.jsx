@@ -456,6 +456,21 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
   const videoContainerRef = useRef(null);
   const [fsActive, setFsActive] = useState(false);
   const [fullscreenTransparency, setFullscreenTransparency] = useState(readFullscreenTransparency);
+  // Touch pad visibility in fullscreen. A real controller folds it away by
+  // itself (nothing to tap with a pad in hand) and brings it back when it
+  // goes; the 🙈 button is the manual override either way.
+  const [padsHidden, setPadsHidden] = useState(false);
+  useEffect(() => {
+    const anyPad = () => Array.from(navigator.getGamepads?.() || []).some(p => p?.connected);
+    const sync = () => setPadsHidden(anyPad());
+    window.addEventListener('gamepadconnected', sync);
+    window.addEventListener('gamepaddisconnected', sync);
+    sync();
+    return () => {
+      window.removeEventListener('gamepadconnected', sync);
+      window.removeEventListener('gamepaddisconnected', sync);
+    };
+  }, []);
   useEffect(() => {
     const sync = (event) => {
       const value = Number(event.detail);
@@ -2147,6 +2162,13 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
     }
   }, [fsActive, liveSession, sessionHasVideo, sessionId]);
 
+  // Show the bars for a moment on entering fullscreen, so the ✕ that gets
+  // out of it is never hidden without the player having seen it once.
+  useEffect(() => {
+    if (fsActive) showControls();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fsActive]);
+
   // Stick handler with rate-limit (~25 Hz) to avoid flooding.
   const onStick = (side) => ({ x, y }) => {
     const now = Date.now();
@@ -2177,6 +2199,18 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
   // All button backgrounds are heavily translucent (≈25 % alpha) with a
   // backdrop-blur so the game remains visible; pressing lights them up
   // into a clearly opaque/glowing state for unambiguous tactile feedback.
+
+  // In fullscreen the bars behave like PS Remote Play's: they fade out on
+  // their own and a tap anywhere on the picture brings them back. The pad
+  // itself (sticks, d-pad, face buttons, triggers) never hides - it is what
+  // the player's thumbs are holding.
+  const fsChrome = fsActive
+    ? {
+        opacity: controlsVisible ? 1 : 0,
+        pointerEvents: controlsVisible ? 'auto' : 'none',
+        transition: 'opacity 180ms ease-out',
+      }
+    : null;
 
   const overlayPress = (id) => sendInput({ button: id, action: 'press' });
   const overlayRelease = (id) => sendInput({ button: id, action: 'release' });
@@ -2220,21 +2254,27 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
           pointerEvents: 'none',  // each cluster opts back in
           color: '#fff',
           fontFamily: 'system-ui, sans-serif',
+          // The glass backgrounds alone still read as solid buttons over a
+          // game; fading the whole pad lets the picture through its labels
+          // and borders too. Half of the transparency setting, so the slider
+          // keeps meaning what it says.
+          opacity: Math.max(0.35, 1 - fullscreenTransparency / 200),
         }}
       >
-        {/* ─── Top-left: L2/L1 shoulders ────────────────────────────────
-            Offset to the right of the 44 px close (✕) button which sits
-            at the very corner (see <button> above renderFullscreenOverlay). */}
+        {/* ─── Top-left: L1 over L2 ──────────────────────────────────────
+            Stacked the way the pad has them, in the corner the left index
+            finger reaches in a landscape grip. Offset to the right of the
+            44 px column of ✕ / mute / 🙈 so those never sit on top. */}
         <div style={{
           position: 'absolute',
           top: 'max(12px, env(safe-area-inset-top))',
           left: 'calc(max(12px, env(safe-area-inset-left)) + 56px)',
-          display: 'flex', gap: 8,
+          display: 'flex', flexDirection: 'column', gap: 8,
           pointerEvents: 'auto',
         }}>
-          <HoldButton id="l2" label="L2" onPress={overlayPress} onRelease={overlayRelease}
-            size={numHint('shoulder')} style={{ width: SZ.shoulder, height: SZ.shoulder }} />
           <HoldButton id="l1" label="L1" onPress={overlayPress} onRelease={overlayRelease}
+            size={numHint('shoulder')} style={{ width: SZ.shoulder, height: SZ.shoulder }} />
+          <HoldButton id="l2" label="L2" onPress={overlayPress} onRelease={overlayRelease}
             size={numHint('shoulder')} style={{ width: SZ.shoulder, height: SZ.shoulder }} />
         </div>
 
@@ -2253,6 +2293,7 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
           backdropFilter: 'blur(10px) saturate(140%)',
           padding: '5px 8px', borderRadius: 18,
           border: '1px solid rgba(255,255,255,0.15)',
+          ...fsChrome,
         }}>
           <HoldButton id="ps" label="PS" onPress={overlayPress} onRelease={overlayRelease}
             size={numHint('sys')} fontSize={14} style={{ width: SZ.sys, height: SZ.sys }} />
@@ -2313,6 +2354,7 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
             fontSize: recording ? 12 : 14, fontWeight: 700, cursor: 'pointer',
             display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
             pointerEvents: 'auto', touchAction: 'none', userSelect: 'none',
+            ...fsChrome,
           }}
         >
           <span className={recording ? 'rp-rec-dot rp-rec-dot-active' : 'rp-rec-dot'} />
@@ -2323,12 +2365,12 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
           )}
         </button>
 
-        {/* ─── Top-right: R1/R2 shoulders ─────────────────────────────── */}
+        {/* ─── Top-right: R1 over R2 (the mirror of the left pair) ────── */}
         <div style={{
           position: 'absolute',
           top: 'max(12px, env(safe-area-inset-top))',
           right: 'max(12px, env(safe-area-inset-right))',
-          display: 'flex', gap: 8,
+          display: 'flex', flexDirection: 'column', gap: 8,
           pointerEvents: 'auto',
         }}>
           <HoldButton id="r1" label="R1" onPress={overlayPress} onRelease={overlayRelease}
@@ -2766,6 +2808,7 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
                   touchAction: fsActive ? 'none' : undefined,
                   '--fs-control-alpha': fsActive ? String(Math.max(0.1, 1 - fullscreenTransparency / 100)) : undefined,
                 }}
+                onPointerDown={fsActive ? showControls : undefined}
               >
                 <RemotePlayVideo
                   sessionId={sessionId}
@@ -2804,6 +2847,7 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
                       fontSize: 20, cursor: 'pointer',
                       display: 'flex', alignItems: 'center', justifyContent: 'center',
                       touchAction: 'none', userSelect: 'none',
+                      ...fsChrome,
                     }}
                   >
                     {rpMuted ? '🔇' : '🔊'}
@@ -2826,6 +2870,7 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
                     fontSize: 22, fontWeight: 700, cursor: 'pointer',
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                     touchAction: 'none', userSelect: 'none',
+                    ...fsChrome,
                   }}
                 >
                   {fsActive ? '✕' : '⛶'}
@@ -2917,7 +2962,33 @@ export default function RemotePlay({ profiles, onNotification, onProfilesChanged
                   )
                 )}
 
-                {fsActive && renderFullscreenOverlay()}
+                {/* ─── Hide / show the touch pad (fullscreen only) ───────
+                    Sits under ✕ (and the mute button when WebRTC gives us
+                    one), where the pad's own buttons never reach. */}
+                {fsActive && (
+                  <button
+                    type="button"
+                    onClick={() => setPadsHidden(h => !h)}
+                    aria-label={padsHidden ? 'Show the touch controls' : 'Hide the touch controls'}
+                    title={padsHidden ? 'Show the touch controls' : 'Hide the touch controls'}
+                    style={{
+                      position: 'absolute',
+                      top: `calc(max(12px, env(safe-area-inset-top)) + ${videoMode === 'webrtc' ? 104 : 52}px)`,
+                      left: 'max(12px, env(safe-area-inset-left))',
+                      width: 44, height: 44, borderRadius: 8,
+                      background: `rgba(0,0,0,${Math.max(0.1, 1 - fullscreenTransparency / 100)})`,
+                      color: '#fff', border: '1px solid rgba(255,255,255,0.3)',
+                      fontSize: 20, cursor: 'pointer',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center',
+                      touchAction: 'none', userSelect: 'none',
+                      ...fsChrome,
+                    }}
+                  >
+                    {padsHidden ? '🎮' : '🙈'}
+                  </button>
+                )}
+
+                {fsActive && !padsHidden && renderFullscreenOverlay()}
               </div>
             </>
           )}

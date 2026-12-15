@@ -57,10 +57,27 @@ pub async fn add_convert(state: Shared, Json(body): Json<Value>) -> Response {
         .unwrap_or_else(|| "conversion".into());
 
     if on_console.is_none() {
+        let mode = body.get("mode").and_then(Value::as_str).unwrap_or("");
+        let from_console = body.get("source_ftp").filter(|ftp| !ftp.is_null()).is_some();
+        let source = body
+            .get("source_path")
+            .or_else(|| body.get("source"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if !from_console && source.is_empty() {
+            return fail(StatusCode::BAD_REQUEST, "a source to convert is required");
+        }
         // Running it here needs a request Forge understands; say so now rather
-        // than failing once the job starts.
-        if let Err(e) = p5_domain::forge_cli::convert_args(&body) {
-            return fail(StatusCode::BAD_REQUEST, e);
+        // than failing once the job starts. A source on a console is copied
+        // here first, so its path is only known once the job runs - and the
+        // core writes its own exFAT images without Forge at all.
+        if !from_console && !p5_domain::forge_cli::is_own_exfat(mode) {
+            let args = p5_domain::forge_cli::request_from_screen(&body, &source)
+                .and_then(|request| p5_domain::forge_cli::convert_args(&request));
+            if let Err(e) = args {
+                return fail(StatusCode::BAD_REQUEST, e);
+            }
         }
     }
     let id = state.jobs.add("convert", &title, body);
