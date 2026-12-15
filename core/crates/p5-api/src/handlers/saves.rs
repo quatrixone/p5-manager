@@ -460,11 +460,28 @@ pub async fn backup_all(state: Shared, Path(id): Path<i64>, Json(body): Json<Val
             }
         }
     };
+    let job = state.jobs.add_running(
+        "save",
+        &format!(
+            "{} off {ip}",
+            if titles.len() == 1 {
+                titles[0].clone()
+            } else {
+                "every save".to_string()
+            }
+        ),
+        json!({ "ip": ip, "titles": titles.len() }),
+    );
     let mut saves = 0_u64;
     let mut done = 0_u64;
     let mut files = 0_u64;
     let mut failed: Vec<String> = Vec::new();
     for title in titles {
+        state.jobs.with(|queue| {
+            if let Some(job) = queue.get_mut(&job) {
+                job.stage = Some(title.clone());
+            }
+        });
         let (for_saves, title_for_saves) = (user.clone(), title.clone());
         let listed = match talk(&state, id, move |c| {
             mounter::saves(c, &for_saves, &title_for_saves)
@@ -495,6 +512,14 @@ pub async fn backup_all(state: Shared, Path(id): Path<i64>, Json(body): Json<Val
             }
         }
     }
+    state.jobs.finish(
+        &job,
+        if done > 0 || failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        },
+    );
     state.log("info", format!("Backed up {done} of {saves} save(s) from {ip}"));
     ok(json!({
         "success": true,
@@ -713,7 +738,18 @@ pub async fn transfer(state: Shared, Json(body): Json<Value>) -> Response {
         .and_then(|size| size.as_u64())
         .map(|size| size.clamp(1, 8192));
 
-    match fill(&state, target, &ip, &user, &title, &dir, source, create_mb).await {
+    // One job around the work itself (not the checks above, which answer at
+    // once): a save copy takes minutes, and Tasks is where it is watched.
+    let job = state.jobs.add_running(
+        "save",
+        &format!("{title} save into {ip}"),
+        json!({ "ip": ip, "title": title, "dir": dir }),
+    );
+    let filled = fill(&state, target, &ip, &user, &title, &dir, source, create_mb).await;
+    state
+        .jobs
+        .finish(&job, filled.as_ref().map(|_| ()).map_err(|(_, why)| why.clone()));
+    match filled {
         Ok(answer) => ok(answer),
         Err(e) => said(Err(e)),
     }
@@ -1064,6 +1100,10 @@ fn list_ps4_saves(ip: &str, port: u16, login: &p5_console::ftp::Login) -> anyhow
             })
             .collect()
     };
+    // A console that refuses the connection is not a console without saves:
+    // `folders` swallows the error, so the top of the tree is read for real.
+    p5_console::ftp::browse(ip, port, login, "/user/home")
+        .map_err(|e| anyhow::anyhow!("could not read /user/home on {ip} over FTP: {e}"))?;
     for (user, is_dir, _, _) in folders("/user/home") {
         if !is_dir || !p5_domain::ps4_save::is_user(&user) {
             continue;
@@ -1309,4 +1349,142 @@ pub async fn backup_download(state: Shared, Query(query): Query<HashMap<String, 
         Ok(Err(e)) => said(Err((StatusCode::INTERNAL_SERVER_ERROR, e))),
         Err(e) => said(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
     }
+}
+
+/// Every save this PS4 has (or one game's), decrypted onto this machine. The
+/// console has no backup of its own: each save is mounted by the payload,
+/// pulled off over FTP and unmounted again, one at a time, which is why this
+/// is a job in the queue - the Tasks screen is where it is watched.
+pub async fn ps4_backup_all(state: Shared, Path(id): Path<i64>, Json(body): Json<Value>) -> Response {
+    let only = match body.get("title").and_then(Value::as_str) {
+        Some(title) => match title_of(Some(title)) {
+            Ok(title) => Some(title),
+            Err(e) => return said(Err(e)),
+        },
+        None => None,
+    };
+    // The PS4's own address, straight off its profile: `console_of` is the
+    // save mounter's PS5 lookup and refuses a PS4.
+    let ip = match state.db.profile(id) {
+        Ok(Some(profile)) => profile
+            .get("ip_address")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        Ok(None) => return said(Err((StatusCode::NOT_FOUND, "no such console profile".into()))),
+        Err(e) => return said(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+    };
+    let (port, login) = ftp_of(&state, &ip);
+    let (listing_ip, listing_login) = (ip.clone(), login.clone());
+    let listed =
+        match tokio::task::spawn_blocking(move || list_ps4_saves(&listing_ip, port, &listing_login)).await {
+            Ok(Ok(saves)) => saves,
+            Ok(Err(e)) => return said(Err((StatusCode::BAD_GATEWAY, e.to_string()))),
+            Err(e) => return said(Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))),
+        };
+    let wanted: Vec<Value> = listed
+        .into_iter()
+        .filter(|save| {
+            only.as_deref()
+                .is_none_or(|title| save.get("title").and_then(Value::as_str) == Some(title))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return said(Err((
+            StatusCode::NOT_FOUND,
+            match &only {
+                Some(title) => format!("{title} has no save on this PS4"),
+                None => "this PS4 has no saves".to_string(),
+            },
+        )));
+    }
+
+    let job = state.jobs.add_running(
+        "save",
+        &match &only {
+            Some(title) => format!("{title} save off {ip}"),
+            None => format!("every save off {ip}"),
+        },
+        json!({ "ip": ip, "title": only, "saves": wanted.len() }),
+    );
+    let total = wanted.len();
+    let mut done = 0_u64;
+    let mut files = 0_u64;
+    let mut failed: Vec<String> = Vec::new();
+    for (index, save) in wanted.iter().enumerate() {
+        let text = |key: &str| save.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (user, title, dir) = (text("user"), text("title"), text("dir"));
+        state.jobs.with(|queue| {
+            if let Some(job) = queue.get_mut(&job) {
+                job.stage = Some(format!("{title}/{dir}"));
+                job.progress = Some((index * 100 / total) as u8);
+            }
+        });
+        let command = p5_domain::ps4_save::mount_command(user, title, dir);
+        let mounted = run_ps4_payload(&state, id, &command, Duration::from_secs(120)).await;
+        let point = match mounted {
+            Ok((Some(point), _)) if !point.is_empty() => point,
+            Ok((_, log)) => {
+                failed.push(format!(
+                    "{title}/{dir}: the payload mounted nothing ({})",
+                    log.join(" ")
+                ));
+                continue;
+            }
+            Err((_, why)) => {
+                failed.push(format!("{title}/{dir}: {why}"));
+                continue;
+            }
+        };
+        let folder = match backup_folder(&state, title, &format!("{dir}-from-ps4")) {
+            Some(folder) => folder,
+            None => {
+                failed.push(format!("{title}/{dir}: this build has nowhere to keep it"));
+                break;
+            }
+        };
+        let (fetch_ip, fetch_login, from, into) = (ip.clone(), login.clone(), point.clone(), folder.clone());
+        let copied = tokio::task::spawn_blocking(move || {
+            p5_console::ftp::download_tree(&fetch_ip, port, &fetch_login, &from, &into, &|_, _| {})
+                .map(|(files, _)| files)
+        })
+        .await;
+        // Whatever happened, the save does not stay mounted: the next one
+        // cannot be, and the console is left as it was found.
+        let _ = run_ps4_payload(
+            &state,
+            id,
+            p5_domain::ps4_save::UNMOUNT_COMMAND,
+            Duration::from_secs(60),
+        )
+        .await;
+        match copied {
+            Ok(Ok(count)) if count > 0 => {
+                files += count;
+                done += 1;
+            }
+            Ok(Ok(_)) => failed.push(format!("{title}/{dir}: {point} held no files")),
+            Ok(Err(e)) => failed.push(format!("{title}/{dir}: {e}")),
+            Err(e) => failed.push(format!("{title}/{dir}: {e}")),
+        }
+    }
+    state.jobs.finish(
+        &job,
+        if done > 0 || failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed.join("; "))
+        },
+    );
+    state.log(
+        "info",
+        format!("Backed up {done} of {total} PS4 save(s) from {ip}"),
+    );
+    ok(json!({
+        "success": true,
+        "saves": total,
+        "backedUp": done,
+        "files": files,
+        "failed": failed,
+    }))
 }

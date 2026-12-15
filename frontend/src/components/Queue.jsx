@@ -10,6 +10,8 @@ const TYPE_META = {
   upload: { icon: '⬆️', label: 'Upload' },
   install: { icon: '📥', label: 'Install' },
   console: { icon: '🎮', label: 'On console' },
+  'ps4-game': { icon: '🎮', label: 'Game' },
+  save: { icon: '💾', label: 'Save' },
 };
 
 // A PS5 Dump Forge job, as the console reports it, in the shape this list
@@ -89,6 +91,9 @@ function itemTitle(item) {
     item.file_name ||
     item.filename ||
     item.url ||
+    // A carried game and a save copy are named by what they are about, not
+    // by the file they came from.
+    (['ps4-game', 'save'].includes(item.type) && item.title) ||
     item.id
   );
 }
@@ -109,6 +114,15 @@ function itemSubtitle(item) {
     if (!item.batch_id) return dest;
     const from = item.source_kind === 'ps5-ftp' ? item.source_ip : item.source_kind === 'local' ? 'Server' : 'Remote';
     return `${item.op === 'move' ? 'Move' : 'Copy'} · ${from} → ${dest}`;
+  }
+  if (item.type === 'ps4-game') {
+    const r = item.request || {};
+    return [r.from_ip && `from ${r.from_ip}`, r.ip && `to ${r.ip}:${r.folder || ''}`,
+      r.install && 'installs it', r.uninstall_after && 'then uninstalls on the PS4',
+      item.stage].filter(Boolean).join(' · ');
+  }
+  if (item.type === 'save') {
+    return [item.request?.ip && `on ${item.request.ip}`, item.stage].filter(Boolean).join(' · ');
   }
   if (item.type === 'install') {
     // For install items the title slot already shows the pkg name, so the
@@ -132,14 +146,18 @@ function QueueItem({ item, queuePaused, onRemove, onRetry, onMove, onStart, onPa
   const isQueued = item.status === 'queued';
   // Forge owns its queue on the console: we can watch it and cancel it.
   const isConsole = item.type === 'console';
-  const canMove = isQueued && !isConsole;
+  // A carried game and a save copy run themselves, in the order they were
+  // asked for: there is nothing to reorder, and a retry would be the same
+  // button that started them, on the screen they came from.
+  const watchOnly = isConsole || ['ps4-game', 'save'].includes(item.type);
+  const canMove = isQueued && !watchOnly;
   // Retry is offered on EVERY terminal status (failed / cancelled /
   // push_failed / completed), not just failures. The user asked for
   // "moznost retry pri kazdom jobe" — completed gets it too so they can
   // re-run a finished conversion or re-upload an artefact without
   // re-queuing from scratch (executeConvertJob overwrites the existing
   // output, uploadFileResilient overwrites the destination file).
-  const canRetry = !isConsole && ['failed', 'cancelled', 'push_failed', 'completed'].includes(item.status);
+  const canRetry = !watchOnly && ['failed', 'cancelled', 'push_failed', 'completed'].includes(item.status);
   const needsPassword = item.type === 'extract' && item.status === 'failed' && !!item.needs_password;
 
   // ── Log dropdown state ─────────────────────────────────────────────────
@@ -456,6 +474,10 @@ export default function Queue() {
   const convertItems = (data?.convert?.items || []).map(i => ({ ...i, type: 'convert' }));
   const uploadItems = (data?.upload?.items || []).map(i => ({ ...i, type: 'upload' }));
   const installItems = (data?.install?.items || []).map(i => ({ ...i, type: 'install' }));
+  // Games carried between consoles and save copies run themselves - they are
+  // here to be watched, like the console's own jobs, not paused or reordered.
+  const gameItems = (data?.['ps4-game']?.items || []).map(i => ({ ...i, type: 'ps4-game' }));
+  const saveItems = (data?.save?.items || []).map(i => ({ ...i, type: 'save' }));
 
   // Pause state per queue type. The UI uses these to render the correct per-task
   // start/pause/resume button on each item. There is no global pause anymore.
@@ -475,6 +497,8 @@ export default function Queue() {
     upload: !!data?.upload?.paused,
     install: !!data?.install?.paused,
     console: false,
+    'ps4-game': false,
+    save: false,
   }), [data, downloaderPaused]);
 
   // The upload queue is mounted under /ftp/upload/... not /upload/..., so
@@ -566,6 +590,8 @@ export default function Queue() {
     ...convertItems,
     ...uploadItems,
     ...installItems,
+    ...gameItems,
+    ...saveItems,
     ...downloads,
     ...consoleJobs,
   ].sort((a, b) => {
@@ -586,9 +612,12 @@ export default function Queue() {
     upload: activeCount(uploadItems),
     install: activeCount(installItems),
     console: activeCount(consoleJobs),
+    'ps4-game': activeCount(gameItems),
+    save: activeCount(saveItems),
   };
 
-  const totalActive = counts.download + counts.extract + counts.convert + counts.upload + counts.install + counts.console;
+  const totalActive = counts.download + counts.extract + counts.convert + counts.upload
+    + counts.install + counts.console + counts['ps4-game'] + counts.save;
 
   const byType = filter === 'all' ? allItems
     : filter === 'download' ? downloads
@@ -596,6 +625,8 @@ export default function Queue() {
     : filter === 'convert' ? convertItems
     : filter === 'install' ? installItems
     : filter === 'console' ? consoleJobs
+    : filter === 'ps4-game' ? gameItems
+    : filter === 'save' ? saveItems
     : uploadItems;
   const activeStatuses = ['queued', 'running', 'starting', 'staging', 'pushing', 'sending', 'installing', 'unpacking'];
   const filtered = byType.filter(item => {
@@ -640,6 +671,8 @@ export default function Queue() {
             { key: 'upload', label: `⬆️ Upload (${counts.upload})` },
             { key: 'install', label: `📥 Install (${counts.install})` },
             { key: 'console', label: `🎮 On console (${counts.console})` },
+            { key: 'ps4-game', label: `🎮 Game (${counts['ps4-game']})` },
+            { key: 'save', label: `💾 Save (${counts.save})` },
           ].map(f => (
             <button
               key={f.key}

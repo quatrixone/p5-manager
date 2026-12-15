@@ -105,6 +105,7 @@ pub fn router(state: Arc<State>) -> Router {
         .route("/api/saves/backups/download", get(saves::backup_download))
         .route("/api/saves/transfer", post(saves::transfer))
         .route("/api/saves/ps4/{id}/saves", get(saves::ps4_saves))
+        .route("/api/saves/ps4/{id}/backup-all", post(saves::ps4_backup_all))
         .route("/api/saves/ps4/{id}/mount", post(saves::ps4_mount))
         .route("/api/saves/ps4/{id}/unmount", post(saves::ps4_unmount))
         .route("/api/saves/ftp/{id}/list", get(saves::ftp_list))

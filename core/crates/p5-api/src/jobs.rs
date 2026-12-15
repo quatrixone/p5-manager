@@ -10,7 +10,9 @@ use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
 
 /// The queues the UI knows, by the key it reads them under.
-pub const QUEUE_KINDS: &[&str] = &["convert", "extract", "upload", "download", "install", "ps4-game"];
+pub const QUEUE_KINDS: &[&str] = &[
+    "convert", "extract", "upload", "download", "install", "ps4-game", "save",
+];
 
 /// Every job in the app, in one list. The UI shows them grouped by kind, so
 /// the kind travels on the job rather than in four separate lists.
@@ -35,6 +37,39 @@ impl Jobs {
         let job = Job::new(kind, title, request, id.clone(), p5_domain::bundle::now_iso8601());
         self.with(|queue| queue.add(job));
         id
+    }
+
+    /// A job that is already running, for work a handler does itself rather
+    /// than leaving to the worker: it goes in as Running under the same lock,
+    /// so the worker never picks it up and fails on a kind it cannot run.
+    pub fn add_running(&self, kind: &str, title: &str, request: Value) -> String {
+        let id = self.add(kind, title, request);
+        self.with(|queue| {
+            if let Some(job) = queue.get_mut(&id) {
+                job.status = Status::Running;
+                job.stage = Some("starting".into());
+            }
+        });
+        id
+    }
+
+    /// How such a job ends: what the handler answers decides it.
+    pub fn finish(&self, id: &str, outcome: Result<(), String>) {
+        self.with(|queue| {
+            if let Some(job) = queue.get_mut(id) {
+                match outcome {
+                    Ok(()) => {
+                        job.status = Status::Completed;
+                        job.progress = Some(100);
+                        job.stage = Some("done".into());
+                    }
+                    Err(error) => {
+                        job.status = Status::Failed;
+                        job.error = Some(error);
+                    }
+                }
+            }
+        });
     }
 
     /// What `GET /api/convert/queue/all` answers: every queue, the jobs in
