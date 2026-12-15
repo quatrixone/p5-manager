@@ -36,6 +36,7 @@ export default function Library({ profiles = [], onNotification }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null); // { message, reason, can_start, has_payload }
   const [starting, setStarting] = useState(false);
+  const [waking, setWaking] = useState(false);
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState('');
   const [sortBy, setSortBy] = useState('name');
@@ -78,7 +79,9 @@ export default function Library({ profiles = [], onNotification }) {
     }
   }, [ip, isPs4Profile]);
 
-  useEffect(() => { setData(null); setSelected(null); load(); }, [load]);
+  // Clear the old console's error too, or the card names the console you just
+  // switched away from until the new request comes back.
+  useEffect(() => { setData(null); setSelected(null); setError(null); load(); }, [load]);
 
   const job = data?.job && Number(data.job.job_id) > 0 ? data.job : null;
   const jobActive = !!job?.active;
@@ -87,6 +90,19 @@ export default function Library({ profiles = [], onNotification }) {
   // While the console is unreachable, keep trying: it shows up by itself
   // once the console is awake and ShadowMount runs.
   useVisiblePolling(() => { if (ip && error && !starting) load(); }, error ? 8000 : 0, [ip, !!error, starting]);
+
+  // Nothing answers on a console in rest mode, so the library's "offline"
+  // card is where a wake belongs - the same DDP wake the top bar sends, for
+  // the console this page is pointed at (PS4 or PS5).
+  const wakeConsole = async () => {
+    setWaking(true);
+    try {
+      const d = await api.post('/remoteplay/wake', { ip });
+      const who = selectedProfile?.name || ip;
+      onNotification?.(d.success ? `Wake sent to ${who}` : `Wake failed: ${d.error || 'Unknown error'}`, d.success ? 'success' : 'error');
+    } catch (e) { onNotification?.(`Wake error: ${e.message}`, 'error'); }
+    setWaking(false);
+  };
 
   const startShadowMount = async () => {
     setStarting(true);
@@ -433,7 +449,7 @@ export default function Library({ profiles = [], onNotification }) {
             <div className="text-sm"><b>{error.message}</b></div>
             <div className="text-xs text-muted">
               {error.reason === 'offline'
-                ? 'Turn the console on (or wake it) and run the jailbreak. This page checks again every few seconds.'
+                ? 'Wake it from here if it is in rest mode, then run the jailbreak. This page checks again every few seconds.'
                 : error.reason === 'stopped'
                   ? (error.has_payload
                     ? 'The ELF loader is up, so ShadowMount can be started from here.'
@@ -444,6 +460,13 @@ export default function Library({ profiles = [], onNotification }) {
               {error.can_start && (
                 <button className="btn btn-primary btn-sm" onClick={startShadowMount} disabled={starting}>
                   {starting ? '⏳ Starting…' : '▶ Start ShadowMount'}
+                </button>
+              )}
+              {/* 'stopped' is the one case the console is demonstrably awake; the
+                  PS4 path reports no reason at all, so anything else gets the button. */}
+              {error.reason !== 'stopped' && ip && (
+                <button className="btn btn-secondary btn-sm" onClick={wakeConsole} disabled={waking} title={`Send a wake packet to ${selectedProfile?.name || ip}`}>
+                  {waking ? '⏳ Waking…' : '⏻ Wake console'}
                 </button>
               )}
               <button className="btn btn-secondary btn-sm" onClick={() => load()} disabled={loading || starting}>↻ Check again</button>
