@@ -607,12 +607,29 @@ pub fn install_settings(state: &crate::state::State) -> p5_domain::install::Sett
         .unwrap_or_default()
 }
 
+/// The row `ensure_vendored` keeps for `pkg-install.elf`, used when Config
+/// names no installer.
+fn vendored_installer_id(state: &crate::state::State) -> Option<i64> {
+    state
+        .db
+        .payloads()
+        .ok()?
+        .iter()
+        .find(|p| p.get("filename").and_then(Value::as_str) == Some("pkg-install.elf"))?
+        .get("id")
+        .and_then(Value::as_i64)
+}
+
 /// The installer payload, by the row the Config screen points at. This is
 /// what turns "nothing happens" into a sentence the user can act on.
 pub fn installer_payload(state: &crate::state::State) -> Result<Value, String> {
     let settings = install_settings(state);
+    // Nothing picked in Config: the installer this project builds itself is
+    // already in the library (ensure_vendored puts it there), so an install
+    // works without anyone setting it first.
     let id = settings
         .payload_id
+        .or_else(|| vendored_installer_id(state))
         .ok_or("No PKG installer payload configured. Settings → Config → \"PKG installer payload\".")?;
     let payload = state
         .db

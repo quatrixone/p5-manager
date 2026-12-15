@@ -341,19 +341,40 @@ async fn carry_ps4_game(state: &Arc<State>, id: &str, request: &Value) -> anyhow
                         job.progress = Some(0);
                     }
                 });
-                let plan = crate::handlers::queue::plan_install(
+                // Dump Forge on the console hands the package to Sony's own
+                // installer, so nothing has to be set up for this; the
+                // installer payload stays for a console without Forge.
+                let forge = convert_on_console(
                     state,
-                    &json!({
-                        "ip": to_ip,
-                        "source_kind": "ftp",
-                        "source_remote_path": format!("{into}/{name}"),
-                        "pkg_name": name,
-                    }),
+                    id,
+                    &to_ip,
+                    // Forge's start_job takes the request in a "request" field.
+                    &json!({ "request": {
+                        "source": "",
+                        "format": "folder",
+                        "output": "",
+                        "install": format!("{into}/{name}"),
+                    } }),
                 )
-                .map_err(|e| anyhow::anyhow!("copied to {into}, but the install could not start: {e}"))?;
-                install(state, id, &plan).await.map_err(|e| {
-                    anyhow::anyhow!("copied to {into}, but installing {name} on {to_ip} failed: {e}")
-                })?;
+                .await;
+                if let Err(e) = forge {
+                    say(format!(
+                        "Dump Forge did not install {name} ({e}); trying the installer payload"
+                    ));
+                    let plan = crate::handlers::queue::plan_install(
+                        state,
+                        &json!({
+                            "ip": to_ip,
+                            "source_kind": "ftp",
+                            "source_remote_path": format!("{into}/{name}"),
+                            "pkg_name": name,
+                        }),
+                    )
+                    .map_err(|e| anyhow::anyhow!("copied to {into}, but the install could not start: {e}"))?;
+                    install(state, id, &plan).await.map_err(|e| {
+                        anyhow::anyhow!("copied to {into}, but installing {name} on {to_ip} failed: {e}")
+                    })?;
+                }
                 say(format!("{name} installed on {to_ip}"));
             }
         }
