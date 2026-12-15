@@ -584,9 +584,9 @@ export default function SaveMounter({ profiles = [], onNotification, initialPick
           <div className="text-xs text-muted mb-sm">
             {tab === 'games'
               ? <>A game is carried over as its own <code>app.pkg</code> (and its update) straight from one console
-                to the other - nothing passes through this computer. The PS5 plays it through ShadowMountPlus,
-                which scans the folder it lands in. A game installed from a disc keeps no package, so it cannot
-                be carried.</>
+                to the other - nothing passes through this computer. The PS5 then installs it, so it becomes a
+                title of its own there; without the install it is ShadowMountPlus that plays it, out of the folder
+                it lands in. A game installed from a disc keeps no package, so it cannot be carried.</>
               : <>A save is a copy of its own, and the PS5 has to have made one first: start the game there, let
                 it save once, then copy the PS4's save in. Backups are kept on this computer and can be
                 downloaded as a zip.</>}
